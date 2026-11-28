@@ -6,4 +6,4 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 COPY . .
 ENV PATH="/app/.venv/bin:$PATH"
-CMD ["uvicorn", "metier.main:app", "--host", "0.0.0.0", "--port", "3000"]
+CMD ["uvicorn", "reservation.main:app", "--host", "0.0.0.0", "--port", "3000"]

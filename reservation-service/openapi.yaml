@@ -1,0 +1,338 @@
+openapi: 3.1.0
+info:
+  title: Service réservation
+  version: 0.1.0
+  description: >
+    Contrat d'API (design-first) pour le service de réservation de salles de réunion du campus.
+    Permet aux membres de consulter le planning journalier d'une salle, réserver un créneau
+    et annuler une réservation.
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  - url: http://localhost:3000
+    description: Environnement de développement (docker compose)
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: technique
+    description: Supervision et état du service
+  - name: salles
+    description: Consultation des salles et de leurs plannings (lecture en cache)
+  - name: reservations
+    description: Création, consultation et annulation de réservations
+
+paths:
+  /sante:
+    get:
+      tags: [technique]
+      operationId: sante
+      summary: Sonde de santé
+      security: []
+      responses:
+        "200":
+          description: Service opérationnel
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [statut]
+                properties:
+                  statut:
+                    type: string
+                    const: ok
+
+  /salles:
+    get:
+      tags: [salles]
+      operationId: listerSalles
+      summary: Lister les salles de réunion du campus
+      responses:
+        "200":
+          description: Liste des salles disponibles à la réservation
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Salle"
+        "401":
+          $ref: "#/components/responses/NonAuthentifie"
+
+  /salles/{salleId}/planning:
+    get:
+      tags: [salles]
+      operationId: consulterPlanningSalle
+      summary: Consulter le planning journalier d'une salle
+      description: >
+        Retourne les réservations confirmées d'une salle pour une journée donnée.
+        Cette route est servie depuis le cache (invalidé à chaque création ou annulation
+        sur la salle concernée).
+      parameters:
+        - name: salleId
+          in: path
+          required: true
+          description: Identifiant unique de la salle
+          schema:
+            type: string
+            format: uuid
+        - name: date
+          in: query
+          required: true
+          description: Date du planning au format ISO 8601 (AAAA-MM-JJ)
+          schema:
+            type: string
+            format: date
+            example: "2026-11-26"
+      responses:
+        "200":
+          description: Planning journalier de la salle
+          headers:
+            Cache-Control:
+              description: Politique de mise en cache HTTP
+              schema:
+                type: string
+                example: public, max-age=60
+            X-Cache:
+              description: Indique si la réponse provient du cache applicatif
+              schema:
+                type: string
+                enum: [HIT, MISS]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanningJournalier"
+        "400":
+          $ref: "#/components/responses/RequeteInvalide"
+        "401":
+          $ref: "#/components/responses/NonAuthentifie"
+        "404":
+          $ref: "#/components/responses/RessourceIntrouvable"
+
+  /reservations:
+    post:
+      tags: [reservations]
+      operationId: creerReservation
+      summary: Réserver une salle sur un créneau
+      description: >
+        Crée une réservation pour le membre authentifié.
+        **Invariant** : deux réservations confirmées d'une même salle ne se chevauchent jamais
+        (protégé contre les requêtes simultanées).
+        **Événement** : déclenche l'événement `ReservationConfirmee` (envoi d'un e-mail de
+        confirmation simulé dans les logs) et invalide le cache du planning journalier.
+        **Point sensible au débit** : soumis à une limitation de débit (rate limiting).
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Clé d'idempotence (UUID) pour éviter les doublons en cas de réessai réseau
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NouvelleReservation"
+      responses:
+        "201":
+          description: Réservation confirmée
+          headers:
+            Location:
+              description: URI de la réservation créée
+              schema:
+                type: string
+                example: /reservations/8a1f3c2d-4b5e-4c6d-8e7f-9a0b1c2d3e4f
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reservation"
+        "400":
+          $ref: "#/components/responses/RequeteInvalide"
+        "401":
+          $ref: "#/components/responses/NonAuthentifie"
+        "404":
+          $ref: "#/components/responses/RessourceIntrouvable"
+        "409":
+          description: Conflit — la salle est déjà réservée sur tout ou partie de ce créneau
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Erreur"
+              example:
+                code: CRENEAU_INDISPONIBLE
+                message: La salle est déjà réservée sur ce créneau.
+        "429":
+          $ref: "#/components/responses/TropDeRequetes"
+
+  /reservations/{reservationId}:
+    get:
+      tags: [reservations]
+      operationId: consulterReservation
+      summary: Consulter le détail d'une réservation
+      parameters:
+        - $ref: "#/components/parameters/ReservationId"
+      responses:
+        "200":
+          description: Détail de la réservation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reservation"
+        "401":
+          $ref: "#/components/responses/NonAuthentifie"
+        "404":
+          $ref: "#/components/responses/RessourceIntrouvable"
+
+    delete:
+      tags: [reservations]
+      operationId: annulerReservation
+      summary: Annuler une réservation
+      description: >
+        Annule une réservation existante appartenant au membre authentifié.
+        **Événement** : déclenche l'événement `ReservationAnnulee` (envoi d'un e-mail
+        d'annulation simulé dans les logs) et invalide le cache du planning journalier.
+      parameters:
+        - $ref: "#/components/parameters/ReservationId"
+      responses:
+        "204":
+          description: Réservation annulée avec succès
+        "401":
+          $ref: "#/components/responses/NonAuthentifie"
+        "403":
+          description: Interdit — seul le membre ayant créé la réservation peut l'annuler
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Erreur"
+        "404":
+          $ref: "#/components/responses/RessourceIntrouvable"
+        "409":
+          description: Conflit — la réservation est déjà annulée ou passée
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Erreur"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Jeton JWT identifiant le membre du campus
+
+  parameters:
+    ReservationId:
+      name: reservationId
+      in: path
+      required: true
+      description: Identifiant unique de la réservation
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Creneau:
+      type: object
+      description: Value Object représentant un intervalle de temps strictement valide (fin > debut)
+      required: [debut, fin]
+      properties:
+        debut:
+          type: string
+          format: date-time
+          description: Date et heure de début du créneau (ISO 8601 avec fuseau horaire)
+          example: "2026-11-26T10:00:00+01:00"
+        fin:
+          type: string
+          format: date-time
+          description: Date et heure de fin du créneau (doit être strictement postérieure à debut)
+          example: "2026-11-26T11:30:00+01:00"
+
+    Salle:
+      type: object
+      required: [id, nom, capacite]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        nom:
+          type: string
+          example: "Salle Turing"
+        capacite:
+          type: integer
+          minimum: 1
+          example: 8
+
+    Reservation:
+      type: object
+      required: [id, salleId, membreId, creneau, statut, creeLe]
+      properties:
+        id:
+          type: string
+          format: uuid
+        salleId:
+          type: string
+          format: uuid
+        membreId:
+          type: string
+          format: uuid
+        creneau:
+          $ref: "#/components/schemas/Creneau"
+        statut:
+          type: string
+          enum: [CONFIRMEE, ANNULEE]
+        motif:
+          type: string
+          maxLength: 200
+        creeLe:
+          type: string
+          format: date-time
+
+    Erreur:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: CRENEAU_INVALIDE
+        message:
+          type: string
+          example: La date de fin doit être postérieure à la date de début.
+
+  responses:
+    RequeteInvalide:
+      description: Données invalides (format de date, créneau incohérent, etc.)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    NonAuthentifie:
+      description: Authentification requise ou jeton invalide
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    ReservationNotFound:
+      description: Réservation introuvable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    TropDeRequetes:
+      description: Limite de débit dépassée sur la création de réservations
+      headers:
+        Retry-After:
+          description: Délai en secondes avant de pouvoir réessayer
+          schema:
+            type: integer
+            example: 30
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Erreur"

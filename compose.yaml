@@ -8,7 +8,7 @@ services:
     volumes:
       - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
       - ./auth-service/db/schema.sql:/schemas/auth.sql:ro
-      - ./metier-service/db/schema.sql:/schemas/metier.sql:ro
+      - ./reservation-service/db/schema.sql:/schemas/reservation.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app"]
       interval: 2s
@@ -35,12 +35,12 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
-  # Service métier : dans n'importe quel langage, construit par son Dockerfile (voir README,
+  # Service de réservation : en Python, construit par son Dockerfile (voir README,
   # « Contrat d'intégration »).
-  metier-service:
-    build: ./metier-service
+  reservation-service:
+    build: ./reservation-service
     environment:
-      DATABASE_URL: postgres://app:app@postgres:5432/metier
+      DATABASE_URL: postgres://app:app@postgres:5432/reservation
       AMQP_URL: amqp://guest:guest@rabbitmq:5672/
       REDIS_URL: redis://redis:6379
     ports: ["3000:3000"]

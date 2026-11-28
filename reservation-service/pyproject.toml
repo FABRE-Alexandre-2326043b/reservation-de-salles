@@ -1,7 +1,7 @@
 [project]
-name = "metier"
+name = "reservation"
 version = "0.1.0"
-description = "Service métier du projet fil rouge"
+description = "Service réservation du projet fil rouge"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -35,16 +35,16 @@ testpaths = ["tests"]
 
 # Tests d'architecture : la règle de dépendance de la Clean Architecture, vérifiée à chaque exécution.
 [tool.importlinter]
-root_package = "metier"
+root_package = "reservation"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Couches : infrastructure -> application -> domain, jamais l'inverse"
 type = "layers"
 layers = [
-    "metier.infrastructure",
-    "metier.application",
-    "metier.domain",
+    "reservation.infrastructure",
+    "reservation.application",
+    "reservation.domain",
 ]
 containers = []
 exhaustive = false
@@ -53,8 +53,8 @@ exhaustive = false
 name = "Aucun framework, driver ou client réseau dans le domaine ni dans les cas d'usage"
 type = "forbidden"
 source_modules = [
-    "metier.domain",
-    "metier.application",
+    "reservation.domain",
+    "reservation.application",
 ]
 forbidden_modules = [
     "fastapi",

@@ -1,6 +1,6 @@
 import httpx
 
-from metier.infrastructure.http.app import construire_app
+from reservation.infrastructure.http.app import construire_app
 
 
 def client() -> httpx.AsyncClient:
