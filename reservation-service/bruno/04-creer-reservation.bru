@@ -1,0 +1,33 @@
+meta {
+  name: Créer une réservation
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/reservations
+  body: json
+}
+
+body:json {
+  {
+    "salleId": "{{salleId}}",
+    "membreId": "{{membreId}}",
+    "creneau": {
+      "debut": "2030-01-15T10:00:00+01:00",
+      "fin": "2030-01-15T11:00:00+01:00"
+    }
+  }
+}
+
+script:post-response {
+  bru.setVar("reservationId", res.body.id);
+}
+
+tests {
+  test("crée la réservation", function() {
+    expect(res.getStatus()).to.equal(201);
+    expect(res.body.salleId).to.equal(bru.getEnvVar("salleId"));
+    expect(res.getHeader("Location")).to.equal(`/reservations/${res.body.id}`);
+  });
+}

@@ -1,0 +1,16 @@
+meta {
+  name: Sonde de santé
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/sante
+}
+
+tests {
+  test("renvoie le statut opérationnel", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.body.statut).to.equal("ok");
+  });
+}

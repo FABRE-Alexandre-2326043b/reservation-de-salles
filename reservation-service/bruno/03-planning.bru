@@ -1,0 +1,16 @@
+meta {
+  name: Consulter le planning
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/salles/{{salleId}}/planning?date=2030-01-15
+}
+
+tests {
+  test("renvoie le planning de la salle", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.body).to.be.an("array");
+  });
+}

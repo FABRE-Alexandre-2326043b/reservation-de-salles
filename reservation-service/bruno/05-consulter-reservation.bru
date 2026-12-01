@@ -1,0 +1,16 @@
+meta {
+  name: Consulter la réservation créée
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/reservations/{{reservationId}}
+}
+
+tests {
+  test("relit la réservation", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.body.id).to.equal(bru.getVar("reservationId"));
+  });
+}

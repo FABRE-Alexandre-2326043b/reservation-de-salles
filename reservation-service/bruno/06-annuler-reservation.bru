@@ -1,0 +1,16 @@
+meta {
+  name: Annuler la réservation créée
+  type: http
+  seq: 6
+}
+
+delete {
+  url: {{baseUrl}}/reservations/{{reservationId}}
+}
+
+tests {
+  test("annule sans contenu", function() {
+    expect(res.getStatus()).to.equal(204);
+    expect(res.getBody()).to.equal("");
+  });
+}

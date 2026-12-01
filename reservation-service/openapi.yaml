@@ -6,6 +6,11 @@ info:
     Contrat d'API (design-first) pour le service de réservation de salles de réunion du campus.
     Permet aux membres de consulter le planning journalier d'une salle, réserver un créneau
     et annuler une réservation.
+    Les routes de liste suivent la convention de pagination par curseur : le client transmet
+    un curseur opaque pour continuer après le dernier élément reçu, avec une taille de page
+    bornée. Le curseur est lié aux filtres et à l'ordre de tri de la requête ; les résultats
+    sont ordonnés de façon stable et déterministe. Cette convention s'appliquera aux routes
+    de liste lorsqu'elles seront définies dans le contrat.
   license:
     name: MIT
     identifier: MIT
@@ -44,6 +49,28 @@ paths:
                   statut:
                     type: string
                     const: ok
+        "418":
+          description: Je suis une théière
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [statut]
+                properties:
+                  statut:
+                    type: string
+                    const: teapot
+        "503":
+          description: Service indisponible
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [statut]
+                properties:
+                  statut:
+                    type: string
+                    const: ko
 
   /salles:
     get:
@@ -66,9 +93,9 @@ paths:
     get:
       tags: [salles]
       operationId: consulterPlanningSalle
-      summary: Consulter le planning journalier d'une salle
+      summary: Consulter le planning d'une salle
       description: >
-        Retourne les réservations confirmées d'une salle pour une journée donnée.
+        Retourne les réservations confirmées d'une salle.
         Cette route est servie depuis le cache (invalidé à chaque création ou annulation
         sur la salle concernée).
       parameters:
@@ -89,7 +116,7 @@ paths:
             example: "2026-11-26"
       responses:
         "200":
-          description: Planning journalier de la salle
+          description: Planning de la salle
           headers:
             Cache-Control:
               description: Politique de mise en cache HTTP
@@ -104,13 +131,15 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PlanningJournalier"
+                type: array
+                items:
+                  $ref: "#/components/schemas/Reservation"
         "400":
           $ref: "#/components/responses/RequeteInvalide"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "404":
-          $ref: "#/components/responses/RessourceIntrouvable"
+          $ref: "#/components/responses/ReservationNotFound"
 
   /reservations:
     post:
@@ -156,7 +185,7 @@ paths:
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "404":
-          $ref: "#/components/responses/RessourceIntrouvable"
+          $ref: "#/components/responses/ReservationNotFound"
         "409":
           description: Conflit — la salle est déjà réservée sur tout ou partie de ce créneau
           content:
@@ -186,7 +215,7 @@ paths:
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "404":
-          $ref: "#/components/responses/RessourceIntrouvable"
+          $ref: "#/components/responses/ReservationNotFound"
 
     delete:
       tags: [reservations]
@@ -210,7 +239,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Erreur"
         "404":
-          $ref: "#/components/responses/RessourceIntrouvable"
+          $ref: "#/components/responses/ReservationNotFound"
         "409":
           description: Conflit — la réservation est déjà annulée ou passée
           content:
@@ -268,6 +297,21 @@ components:
           type: integer
           minimum: 1
           example: 8
+
+    NouvelleReservation:
+      type: object
+      required: [salleId, membreId, creneau]
+      properties:
+        salleId:
+          type: string
+          format: uuid
+          example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        membreId:
+          type: string
+          format: uuid
+          example: "5fc15d25-90b2-447b-86a0-70cb4793f999"
+        creneau:
+          $ref: "#/components/schemas/Creneau"
 
     Reservation:
       type: object

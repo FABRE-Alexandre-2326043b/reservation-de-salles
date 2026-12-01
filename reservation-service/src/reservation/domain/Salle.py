@@ -1,4 +1,5 @@
 from .RequeteInvalide import RequeteInvalide
+from .CreneauIndisponible import CreneauIndisponible
 from .Reservation import Reservation
 
 class Salle:
@@ -23,7 +24,7 @@ class Salle:
 
         for existing_reservation in self.reservations:
             if reservation.overlaps(existing_reservation):
-                raise RequeteInvalide("Reservation overlaps with an existing reservation")
+                raise CreneauIndisponible("Reservation overlaps with an existing reservation")
         self.reservations.append(reservation)
         return reservation
 
