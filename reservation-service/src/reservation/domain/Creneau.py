@@ -1,9 +1,9 @@
-from .RequeteInvalide import RequeteInvalide
+from .CreneauInvalide import CreneauInvalide
 
 class Creneau:
     def __init__(self, start_time, end_time):
         if start_time >= end_time:
-            raise RequeteInvalide("Start time must be before end time")
+            raise CreneauInvalide("Start time must be before end time")
         self.start_time = start_time
         self.end_time = end_time
 

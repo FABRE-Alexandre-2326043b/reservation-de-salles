@@ -71,6 +71,8 @@ paths:
                   statut:
                     type: string
                     const: ko
+        "500":
+          $ref: "#/components/responses/ErreurInterne"
 
   /salles:
     get:
@@ -88,6 +90,8 @@ paths:
                   $ref: "#/components/schemas/Salle"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
+        "500":
+          $ref: "#/components/responses/ErreurInterne"
 
   /salles/{salleId}/planning:
     get:
@@ -136,10 +140,12 @@ paths:
                   $ref: "#/components/schemas/Reservation"
         "400":
           $ref: "#/components/responses/RequeteInvalide"
+        "500":
+          $ref: "#/components/responses/ErreurInterne"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "404":
-          $ref: "#/components/responses/ReservationNotFound"
+          $ref: "#/components/responses/SalleNotFound"
 
   /reservations:
     post:
@@ -182,19 +188,27 @@ paths:
                 $ref: "#/components/schemas/Reservation"
         "400":
           $ref: "#/components/responses/RequeteInvalide"
+        "500":
+          $ref: "#/components/responses/ErreurInterne"
+        "422":
+          $ref: "#/components/responses/CreneauInvalide"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "404":
-          $ref: "#/components/responses/ReservationNotFound"
+          $ref: "#/components/responses/SalleNotFound"
         "409":
           description: Conflit — la salle est déjà réservée sur tout ou partie de ce créneau
           content:
-            application/json:
+            application/problem+json:
               schema:
                 $ref: "#/components/schemas/Erreur"
               example:
-                code: CRENEAU_INDISPONIBLE
-                message: La salle est déjà réservée sur ce créneau.
+                type: urn:reservation:problem:creneau-indisponible
+                title: Créneau indisponible
+                status: 409
+                instance: /reservations
+                detail: La salle est déjà réservée sur ce créneau.
+                code: creneau-indisponible
         "429":
           $ref: "#/components/responses/TropDeRequetes"
 
@@ -212,10 +226,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Reservation"
+        "400":
+          $ref: "#/components/responses/RequeteInvalide"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "404":
           $ref: "#/components/responses/ReservationNotFound"
+        "500":
+          $ref: "#/components/responses/ErreurInterne"
 
     delete:
       tags: [reservations]
@@ -230,12 +248,14 @@ paths:
       responses:
         "204":
           description: Réservation annulée avec succès
+        "400":
+          $ref: "#/components/responses/RequeteInvalide"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "403":
           description: Interdit — seul le membre ayant créé la réservation peut l'annuler
           content:
-            application/json:
+            application/problem+json:
               schema:
                 $ref: "#/components/schemas/Erreur"
         "404":
@@ -243,9 +263,11 @@ paths:
         "409":
           description: Conflit — la réservation est déjà annulée ou passée
           content:
-            application/json:
+            application/problem+json:
               schema:
                 $ref: "#/components/schemas/Erreur"
+        "500":
+          $ref: "#/components/responses/ErreurInterne"
 
 components:
   securitySchemes:
@@ -340,32 +362,76 @@ components:
 
     Erreur:
       type: object
-      required: [code, message]
+      required: [type, title, status, instance, detail, code]
       properties:
-        code:
+        type:
           type: string
-          example: CRENEAU_INVALIDE
-        message:
+          format: uri
+          example: urn:reservation:problem:creneau-invalide
+        title:
+          type: string
+          example: Créneau invalide
+        status:
+          type: integer
+          example: 422
+        instance:
+          type: string
+          example: /reservations
+        detail:
           type: string
           example: La date de fin doit être postérieure à la date de début.
+        code:
+          type: string
+          example: creneau-invalide
+        details:
+          type: array
+          description: Détail des erreurs de validation, indexées par champ
+          items:
+            type: object
+            required: [champ, message]
+            properties:
+              champ:
+                type: string
+                example: creneau.debut
+              message:
+                type: string
+                example: Input should be a valid datetime
 
   responses:
     RequeteInvalide:
-      description: Données invalides (format de date, créneau incohérent, etc.)
+      description: Requête mal formée ou champ impossible à parser
       content:
-        application/json:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    CreneauInvalide:
+      description: Requête valide syntaxiquement mais créneau qui viole une règle métier
+      content:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/Erreur"
     NonAuthentifie:
       description: Authentification requise ou jeton invalide
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/Erreur"
     ReservationNotFound:
       description: Réservation introuvable
       content:
-        application/json:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    SalleNotFound:
+      description: Salle introuvable
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    ErreurInterne:
+      description: Erreur interne générique; les détails sont journalisés côté serveur
+      content:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/Erreur"
     TropDeRequetes:
@@ -377,6 +443,6 @@ components:
             type: integer
             example: 30
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/Erreur"

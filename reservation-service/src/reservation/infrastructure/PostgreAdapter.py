@@ -4,6 +4,7 @@ from uuid import UUID
 import asyncpg
 
 from reservation.application.ReservationNotFound import ReservationNotFound
+from reservation.application.ReservationAlreadyExists import ReservationAlreadyExists
 from reservation.application.ReservationRepository import ReservationRepository
 from reservation.domain.CreneauIndisponible import CreneauIndisponible
 from reservation.domain.Reservation import Reservation
@@ -34,6 +35,8 @@ class PostgreSQLAdapter(ReservationRepository):
             raise CreneauIndisponible(
                 "Reservation overlaps with an existing reservation"
             ) from erreur
+        except asyncpg.UniqueViolationError as erreur:
+            raise ReservationAlreadyExists(reservation.reservation_id) from erreur
 
     async def remove_reservation(self, reservation: Reservation) -> None:
         await self.connection.execute(

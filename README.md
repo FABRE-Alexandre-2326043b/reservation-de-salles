@@ -135,4 +135,66 @@ flowchart TB
 
 Les dépendances vont vers l'intérieur : `infrastructure` peut dépendre d'`application` et du
 `domain`, tandis qu'`application` dépend du `domain`. Le `domain` ne dépend d'aucune autre couche.
-L'adapter HTTP actuel ne dépend pas encore des cas d'usage : il sert uniquement la route `/sante`.
+
+## Erreurs HTTP du contrat de réservation
+
+Les statuts 400, 404, 409 et 422 distinguent le format de la requête, l'existence des ressources,
+la validité métier et les conflits avec l'état courant. Une liste de salles vide ou un planning
+sans réservation sont des réponses `200` avec `[]`, pas des erreurs 404.
+
+| Erreur | Statut | Route |
+|---|---:|---|
+| JSON illisible, champ requis manquant, type invalide, UUID/date impossible à parser | 400 | `GET /salles/{salleId}/planning`, `POST /reservations`, `GET /reservations/{reservationId}`, `DELETE /reservations/{reservationId}` |
+| Route inconnue | 404 | Toutes les routes |
+| Salle absente | 404 | `GET /salles/{salleId}/planning`, `POST /reservations` |
+| Réservation absente (y compris une réservation déjà supprimée par une première annulation) | 404 | `GET /reservations/{reservationId}`, `DELETE /reservations/{reservationId}` |
+| Créneau parsable mais incohérent : fin antérieure ou égale au début | 422 | `POST /reservations` |
+| Fuseau horaire absent ou invalide | 400 | `POST /reservations` |
+| Créneau chevauchant une réservation confirmée existante | 409 | `POST /reservations` |
+| Identifiant de réservation déjà utilisé | 409 | `POST /reservations` |
+| Deux écritures concurrentes demandent des créneaux qui se chevauchent : la première obtient le verrou de salle, la seconde relit l'état après le verrou et est refusée | 409 | `POST /reservations` |
+| Erreur inattendue d'application ou d'infrastructure | 500 | Toutes les routes |
+
+**400 ou 422 ?** `400` signifie que la représentation reçue ne peut pas être correctement
+interprétée (syntaxe, champs, formats). `422` signifie que la requête est bien formée et ses
+valeurs parsables, mais que l'intervalle ne respecte pas une règle métier. Ainsi, une date écrite
+`demain` ou un horodatage sans fuseau vaut 400, tandis que deux dates ISO valides dont la fin
+précède le début valent 422.
+
+**409 ou 422 ?** `422` dépend uniquement des valeurs soumises et serait invalide quel que soit
+l'état du système. `409` dépend de l'état courant : le créneau est valide isolément, mais ne peut
+pas être confirmé car il chevauche une réservation existante ou concurrente. Le verrou PostgreSQL
+par salle sérialise ces écritures; la contrainte d'exclusion en base constitue une protection
+supplémentaire.
+
+`GET /sante` et `GET /salles` n'ont pas d'entrée utilisateur à valider parmi ces catégories.
+Une panne de service ou de base relève des erreurs d'infrastructure (5xx), hors de ce tableau.
+
+### Erreurs du domaine et format HTTP
+
+Les erreurs du domaine héritent de `ErreurDomaine` et portent un code stable (`creneau-invalide`,
+`creneau-indisponible`). Les erreurs des cas d'usage héritent de `ErreurApplication` : par
+exemple, `reservation-introuvable`, `salle-introuvable` et `reservation-deja-existante`.
+L'adapter HTTP enregistre un gestionnaire central une fois à la composition de l'application et
+traduit ces types par une table de correspondance; les routes ne choisissent pas de statut d'erreur.
+
+Toutes les erreurs HTTP sont renvoyées en `application/problem+json`, avec `type`, `title`,
+`status`, `instance` et `detail`. Les erreurs 400 de validation ajoutent `details`, un tableau
+d'entrées `{champ, message}`. Les erreurs inconnues deviennent un 500 au contenu générique; le
+détail de l'exception est journalisé côté serveur, jamais renvoyé au client. Les routes inconnues
+sont également normalisées en Problem Details 404.
+
+### Schémas d'entrée
+
+L'adapter HTTP utilise des modèles Pydantic distincts pour le corps de création, le chemin du
+planning, le chemin d'une réservation et la query du planning. Les identifiants sont des UUID,
+les deux bornes du créneau sont des horodatages avec fuseau, et `date` est une date ISO. Le corps
+de création ne contient actuellement aucun entier ni champ texte libre : `capacite` et tout autre
+champ supplémentaire sont refusés, pas ignorés. Ce choix évite qu'un client croie qu'une donnée
+inconnue a été prise en compte; il permet aussi de rejeter `capacite: "8"` sans conversion
+silencieuse. Un texte vide pour une borne de créneau et un identifiant non UUID échouent de la
+même façon à la validation de forme.
+
+La réponse de validation reste une seule erreur HTTP 400, avec `details` contenant une entrée
+par champ (`champ`, `message`). La forme ne duplique pas la règle métier « fin strictement après
+début » : celle-ci reste vérifiée par le domaine et produit 422.

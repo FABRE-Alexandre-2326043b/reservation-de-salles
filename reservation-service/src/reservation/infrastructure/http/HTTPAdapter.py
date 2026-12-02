@@ -1,21 +1,17 @@
 from dataclasses import dataclass
 from datetime import date
 from collections.abc import AsyncGenerator, Callable
+from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from reservation.application.AddReservation import AddReservation
 from reservation.application.ConsulterPlanningSalle import ConsulterPlanningSalle
 from reservation.application.ConsulterReservation import ConsulterReservation
 from reservation.application.ListerSalles import ListerSalles
-from reservation.application.ReservationNotFound import ReservationNotFound
 from reservation.application.RemoveReservation import RemoveReservation
-from reservation.application.SalleNotFound import SalleNotFound
-from reservation.domain.CreneauIndisponible import CreneauIndisponible
-from reservation.domain.RequeteInvalide import RequeteInvalide
 from reservation.domain.Reservation import Reservation
 from reservation.domain.Salle import Salle
 
@@ -29,15 +25,31 @@ class CasUsageHttp:
     remove_reservation: RemoveReservation
 
 
-class CreneauRequete(BaseModel):
-    debut: str
-    fin: str
+class SchemaRequete(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class ReservationRequete(BaseModel):
-    salleId: str
-    membreId: str
+class CreneauRequete(SchemaRequete):
+    debut: AwareDatetime
+    fin: AwareDatetime
+
+
+class ReservationRequete(SchemaRequete):
+    salleId: UUID
+    membreId: UUID
     creneau: CreneauRequete
+
+
+class PlanningPath(SchemaRequete):
+    salle_id: UUID
+
+
+class PlanningQuery(SchemaRequete):
+    date: date
+
+
+class ReservationPath(SchemaRequete):
+    reservation_id: UUID
 
 
 def representer_salle(salle: Salle) -> dict[str, object]:
@@ -79,68 +91,21 @@ def ajouter_routes(
         async with request.app.state.database_pool.acquire() as connection:
             yield cas_usage_factory(connection)
 
-    @app.exception_handler(RequestValidationError)
-    async def requete_invalide(
-        request: Request, erreur: RequestValidationError
-    ) -> JSONResponse:
-        message = "Les données de la requête sont invalides."
-        if not erreur.errors():
-            message = f"La requête {request.url.path} est invalide."
-        return JSONResponse(
-            status_code=400,
-            content={
-                "code": "REQUETE_INVALIDE",
-                "message": message,
-            },
-        )
-
-    @app.exception_handler(RequeteInvalide)
-    async def creneau_invalide(_: Request, erreur: RequeteInvalide) -> JSONResponse:
-        return JSONResponse(
-            status_code=400,
-            content={"code": "CRENEAU_INVALIDE", "message": str(erreur)},
-        )
-
-    @app.exception_handler(CreneauIndisponible)
-    async def creneau_indisponible(
-        _: Request, erreur: CreneauIndisponible
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=409,
-            content={"code": "CRENEAU_INDISPONIBLE", "message": str(erreur)},
-        )
-
-    @app.exception_handler(ReservationNotFound)
-    async def reservation_introuvable(
-        _: Request, erreur: ReservationNotFound
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=404,
-            content={"code": "RESERVATION_INTROUVABLE", "message": str(erreur)},
-        )
-
-    @app.exception_handler(SalleNotFound)
-    async def salle_introuvable(_: Request, erreur: SalleNotFound) -> JSONResponse:
-        return JSONResponse(
-            status_code=404,
-            content={"code": "SALLE_INTROUVABLE", "message": str(erreur)},
-        )
-
-    @app.get("/salles", status_code=200)
+    @app.get("/salles")
     async def lister_salles(
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> list[dict[str, object]]:
         salles = await cas.lister_salles.execute()
         return [representer_salle(salle) for salle in salles]
 
-    @app.get("/salles/{salle_id}/planning", status_code=200)
+    @app.get("/salles/{salle_id}/planning")
     async def consulter_planning(
-        salle_id: str,
-        date_planning: date = Query(alias="date"),
+        chemin: Annotated[PlanningPath, Depends()],
+        query: Annotated[PlanningQuery, Query()],
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> list[dict[str, object]]:
         reservations = await cas.consulter_planning.execute(
-            salle_id, date_planning.isoformat()
+            str(chemin.salle_id), query.date.isoformat()
         )
         return [representer_reservation(reservation) for reservation in reservations]
 
@@ -151,26 +116,28 @@ def ajouter_routes(
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> dict[str, object]:
         reservation = await cas.add_reservation.execute(
-            requete.salleId,
-            requete.membreId,
-            requete.creneau.debut,
-            requete.creneau.fin,
+            str(requete.salleId),
+            str(requete.membreId),
+            requete.creneau.debut.isoformat(),
+            requete.creneau.fin.isoformat(),
         )
         response.headers["Location"] = f"/reservations/{reservation.reservation_id}"
         return representer_reservation(reservation)
 
-    @app.get("/reservations/{reservation_id}", status_code=200)
+    @app.get("/reservations/{reservation_id}")
     async def consulter_reservation(
-        reservation_id: str,
+        chemin: Annotated[ReservationPath, Depends()],
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> dict[str, object]:
-        reservation = await cas.consulter_reservation.execute(reservation_id)
+        reservation = await cas.consulter_reservation.execute(
+            str(chemin.reservation_id)
+        )
         return representer_reservation(reservation)
 
     @app.delete("/reservations/{reservation_id}", status_code=204)
     async def annuler_reservation(
-        reservation_id: str,
+        chemin: Annotated[ReservationPath, Depends()],
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> Response:
-        await cas.remove_reservation.execute(reservation_id)
+        await cas.remove_reservation.execute(str(chemin.reservation_id))
         return Response(status_code=204)

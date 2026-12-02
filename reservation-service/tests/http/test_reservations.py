@@ -1,13 +1,20 @@
+import logging
+from unittest.mock import AsyncMock
+
 import httpx
 
+from reservation.application.RequeteInvalide import RequeteInvalide
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.http.app import construire_app
 from reservation.main import creer_cas_usage_memoire
 
+SALLE_ID = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+MEMBRE_ID = "5fc15d25-90b2-447b-86a0-70cb4793f999"
+
 
 def client() -> httpx.AsyncClient:
     app = construire_app(
-        cas_usage=creer_cas_usage_memoire([Salle("salle-1", "Salle Turing", 8)])
+        cas_usage=creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -19,14 +26,14 @@ async def test_routes_reservation_et_serialisation_json():
         salles = await c.get("/salles")
         assert salles.status_code == 200
         assert salles.json() == [
-            {"id": "salle-1", "nom": "Salle Turing", "capacite": 8}
+            {"id": SALLE_ID, "nom": "Salle Turing", "capacite": 8}
         ]
 
         creee = await c.post(
             "/reservations",
             json={
-                "salleId": "salle-1",
-                "membreId": "membre-1",
+                "salleId": SALLE_ID,
+                "membreId": MEMBRE_ID,
                 "creneau": {
                     "debut": "2026-11-26T10:00:00+01:00",
                     "fin": "2026-11-26T11:00:00+01:00",
@@ -35,8 +42,8 @@ async def test_routes_reservation_et_serialisation_json():
         )
         assert creee.status_code == 201
         assert creee.headers["location"] == f"/reservations/{creee.json()['id']}"
-        assert creee.json()["salleId"] == "salle-1"
-        assert creee.json()["membreId"] == "membre-1"
+        assert creee.json()["salleId"] == SALLE_ID
+        assert creee.json()["membreId"] == MEMBRE_ID
         assert creee.json()["creneau"] == {
             "debut": "2026-11-26T10:00:00+01:00",
             "fin": "2026-11-26T11:00:00+01:00",
@@ -50,7 +57,7 @@ async def test_routes_reservation_et_serialisation_json():
         assert detail.json() == creee.json()
 
         planning = await c.get(
-            "/salles/salle-1/planning", params={"date": "2026-11-26"}
+            f"/salles/{SALLE_ID}/planning", params={"date": "2026-11-26"}
         )
         assert planning.status_code == 200
         assert planning.json() == [creee.json()]
@@ -58,14 +65,19 @@ async def test_routes_reservation_et_serialisation_json():
         annulation = await c.delete(f"/reservations/{reservation_id}")
         assert annulation.status_code == 204
         assert annulation.content == b""
-        assert (await c.get(f"/reservations/{reservation_id}")).status_code == 404
+        absente = await c.get(f"/reservations/{reservation_id}")
+        assert absente.status_code == 404
+        assert absente.headers["content-type"].startswith(
+            "application/problem+json"
+        )
+        assert absente.json()["code"] == "reservation-introuvable"
 
 
 async def test_creation_refuse_creneau_invalide_ou_deja_reserve():
     async with client() as c:
         donnees = {
-            "salleId": "salle-1",
-            "membreId": "membre-1",
+            "salleId": SALLE_ID,
+            "membreId": MEMBRE_ID,
             "creneau": {
                 "debut": "2026-11-26T10:00:00+01:00",
                 "fin": "2026-11-26T11:00:00+01:00",
@@ -78,13 +90,46 @@ async def test_creation_refuse_creneau_invalide_ou_deja_reserve():
                 "fin": "2026-11-26T10:00:00+01:00",
             },
         }
-        assert (await c.post("/reservations", json=invalide)).status_code == 400
+        intervalle_invalide = await c.post("/reservations", json=invalide)
+        assert intervalle_invalide.status_code == 422
+        assert intervalle_invalide.headers["content-type"].startswith(
+            "application/problem+json"
+        )
+        assert intervalle_invalide.json()["type"] == (
+            "urn:reservation:problem:creneau-invalide"
+        )
+        invalide_syntaxe = {
+            **donnees,
+            "creneau": {
+                "debut": "demain matin",
+                "fin": "2026-11-26T11:00:00+01:00",
+            },
+        }
+        assert (await c.post("/reservations", json=invalide_syntaxe)).status_code == 400
+        json_mal_forme = await c.post("/reservations", content='{"salleId":')
+        assert json_mal_forme.status_code == 400
+        assert json_mal_forme.headers["content-type"].startswith(
+            "application/problem+json"
+        )
+        assert json_mal_forme.json()["details"]
+        sans_fuseau = {
+            **donnees,
+            "creneau": {
+                "debut": "2026-11-26T10:00:00",
+                "fin": "2026-11-26T11:00:00",
+            },
+        }
+        assert (await c.post("/reservations", json=sans_fuseau)).status_code == 400
+        uuid_invalide = await c.post(
+            "/reservations", json={**donnees, "salleId": "pas-un-uuid"}
+        )
+        assert uuid_invalide.status_code == 400
         assert (await c.post("/reservations", json=donnees)).status_code == 201
         hors_chevauchement = await c.post(
             "/reservations",
             json={
                 **donnees,
-                "membreId": "membre-2",
+                "membreId": "6fc15d25-90b2-447b-86a0-70cb4793f999",
                 "creneau": {
                     "debut": "2026-11-26T09:30:00+02:00",
                     "fin": "2026-11-26T10:30:00+02:00",
@@ -96,7 +141,7 @@ async def test_creation_refuse_creneau_invalide_ou_deja_reserve():
             "/reservations",
             json={
                 **donnees,
-                "membreId": "membre-3",
+                "membreId": "7fc15d25-90b2-447b-86a0-70cb4793f999",
                 "creneau": {
                     "debut": "2026-11-26T10:30:00+01:00",
                     "fin": "2026-11-26T11:30:00+01:00",
@@ -104,13 +149,17 @@ async def test_creation_refuse_creneau_invalide_ou_deja_reserve():
             },
         )
         assert conflit.status_code == 409
+        assert conflit.headers["content-type"].startswith(
+            "application/problem+json"
+        )
+        assert conflit.json()["code"] == "creneau-indisponible"
 
 
 async def test_creation_et_planning_sont_introuvables_pour_salle_inconnue():
     async with client() as c:
         body = {
-            "salleId": "inconnue",
-            "membreId": "membre-1",
+            "salleId": "8fa85f64-5717-4562-b3fc-2c963f66afa6",
+            "membreId": MEMBRE_ID,
             "creneau": {
                 "debut": "2026-11-26T10:00:00+01:00",
                 "fin": "2026-11-26T11:00:00+01:00",
@@ -119,6 +168,170 @@ async def test_creation_et_planning_sont_introuvables_pour_salle_inconnue():
         assert (await c.post("/reservations", json=body)).status_code == 404
         assert (
             await c.get(
-                "/salles/inconnue/planning", params={"date": "2026-11-26"}
+                "/salles/8fa85f64-5717-4562-b3fc-2c963f66afa6/planning",
+                params={"date": "2026-11-26"},
             )
         ).status_code == 404
+
+
+async def test_identifiants_et_date_du_planning_mal_formes_sont_400():
+    async with client() as c:
+        assert (
+            await c.get(
+                "/salles/pas-un-uuid/planning", params={"date": "2026-11-26"}
+            )
+        ).status_code == 400
+        assert (
+            await c.get(
+                f"/salles/{SALLE_ID}/planning", params={"date": "demain"}
+            )
+        ).status_code == 400
+        assert (await c.get("/reservations/pas-un-uuid")).status_code == 400
+        assert (await c.delete("/reservations/pas-un-uuid")).status_code == 400
+
+
+async def test_schema_refuse_champs_invalides_et_detaille_les_erreurs_sans_cas_usage():
+    cas = creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
+    cas.add_reservation.execute = AsyncMock()
+    app = construire_app(cas_usage=cas)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        response = await c.post(
+            "/reservations",
+            json={
+                "salleId": "pas-un-uuid",
+                "membreId": MEMBRE_ID,
+                "capacite": "8",
+                "creneau": {
+                    "debut": "",
+                    "fin": "2026-11-26T11:00:00+01:00",
+                },
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["type"] == "urn:reservation:problem:requete-invalide"
+    assert response.json()["status"] == 400
+    assert response.json()["instance"] == "/reservations"
+    details = response.json()["details"]
+    assert {detail["champ"] for detail in details} >= {
+        "salleId",
+        "capacite",
+        "creneau.debut",
+    }
+    assert all(detail["message"] for detail in details)
+    cas.add_reservation.execute.assert_not_awaited()
+
+
+async def test_query_refuse_les_champs_inconnus():
+    async with client() as c:
+        response = await c.get(
+            f"/salles/{SALLE_ID}/planning",
+            params={"date": "2026-11-26", "capacite": "8"},
+        )
+    assert response.status_code == 400
+    assert any(
+        detail["champ"] == "capacite" for detail in response.json()["details"]
+    )
+
+
+async def test_erreur_application_est_traduite_par_le_gestionnaire_central():
+    cas = creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
+    cas.add_reservation.execute = AsyncMock(
+        side_effect=RequeteInvalide(
+            "Date invalide.",
+            [{"champ": "creneau.debut", "message": "Date ou heure invalide."}],
+        )
+    )
+    app = construire_app(cas_usage=cas)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        response = await c.post(
+            "/reservations",
+            json={
+                "salleId": SALLE_ID,
+                "membreId": MEMBRE_ID,
+                "creneau": {
+                    "debut": "2026-11-26T10:00:00+01:00",
+                    "fin": "2026-11-26T11:00:00+01:00",
+                },
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["details"] == [
+        {"champ": "creneau.debut", "message": "Date ou heure invalide."}
+    ]
+
+
+async def test_doublon_est_un_conflit_application():
+    class IdFixe:
+        def nouveau(self):
+            return "reservation-dupliquee"
+
+    cas = creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
+    cas.add_reservation.ids = IdFixe()
+    app = construire_app(cas_usage=cas)
+    body = {
+        "salleId": SALLE_ID,
+        "membreId": MEMBRE_ID,
+        "creneau": {
+            "debut": "2026-11-26T10:00:00+01:00",
+            "fin": "2026-11-26T11:00:00+01:00",
+        },
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        assert (await c.post("/reservations", json=body)).status_code == 201
+        response = await c.post("/reservations", json=body)
+
+    assert response.status_code == 409
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["code"] == "reservation-deja-existante"
+
+
+async def test_route_inconnue_est_formatee_en_problem_details():
+    async with client() as c:
+        response = await c.get("/route-absente")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json() == {
+        "type": "urn:reservation:problem:route-introuvable",
+        "title": "Route introuvable",
+        "status": 404,
+        "instance": "/route-absente",
+        "detail": "La route demandée est introuvable.",
+        "code": "route-introuvable",
+    }
+
+
+async def test_erreur_inattendue_est_journalisee_et_masquee(caplog):
+    cas = creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
+    cas.lister_salles.execute = AsyncMock(
+        side_effect=RuntimeError("secret interne")
+    )
+    app = construire_app(cas_usage=cas)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+
+    with caplog.at_level(logging.ERROR):
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as c:
+            response = await c.get("/salles")
+
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["type"] == "urn:reservation:problem:erreur-interne"
+    assert response.json()["status"] == 500
+    assert response.json()["instance"] == "/salles"
+    assert "secret interne" not in response.text
+    assert "secret interne" in caplog.text

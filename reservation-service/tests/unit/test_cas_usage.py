@@ -1,9 +1,9 @@
 import asyncio
 
 from reservation.application.AddReservation import AddReservation
+from reservation.application.ReservationAlreadyExists import ReservationAlreadyExists
 from reservation.application.ReservationNotFound import ReservationNotFound
 from reservation.application.RemoveReservation import RemoveReservation
-from reservation.domain.RequeteInvalide import RequeteInvalide
 from reservation.domain.CreneauIndisponible import CreneauIndisponible
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.MemoryAdapter import MemoryAdapter
@@ -64,8 +64,55 @@ async def test_add_overlapping_reservation_raises_exception():
             "2026-11-26T13:00:00+01:00",
         )
         assert False, "Expected exception not raised"
-    except RequeteInvalide as e:
+    except CreneauIndisponible as e:
         assert str(e) == "Reservation overlaps with an existing reservation"
+
+
+async def test_duplicate_generated_reservation_id_is_an_application_error():
+    class IdFixe:
+        def nouveau(self):
+            return "reservation-1"
+
+    salle = Salle("room1", "Salle A", 10)
+    adapter = MemoryAdapter()
+    add_reservation = AddReservation(adapter, MemorySalleAdapter([salle]), IdFixe())
+    arguments = (
+        "room1",
+        "user1",
+        "2026-11-26T11:30:00+01:00",
+        "2026-11-26T12:30:00+01:00",
+    )
+    await add_reservation.execute(*arguments)
+
+    try:
+        await add_reservation.execute(*arguments)
+        assert False, "Expected ReservationAlreadyExists"
+    except ReservationAlreadyExists as erreur:
+        assert erreur.code == "reservation-deja-existante"
+
+
+async def test_duplicate_id_across_rooms_is_rejected_by_repository():
+    class IdFixe:
+        def nouveau(self):
+            return "reservation-1"
+
+    adapter = MemoryAdapter()
+    depot_salles = MemorySalleAdapter(
+        [Salle("room1", "Salle A", 10), Salle("room2", "Salle B", 10)]
+    )
+    add_reservation = AddReservation(adapter, depot_salles, IdFixe())
+    arguments = (
+        "user1",
+        "2026-11-26T11:30:00+01:00",
+        "2026-11-26T12:30:00+01:00",
+    )
+    await add_reservation.execute("room1", *arguments)
+
+    try:
+        await add_reservation.execute("room2", *arguments)
+        assert False, "Expected ReservationAlreadyExists"
+    except ReservationAlreadyExists:
+        assert len(adapter.reservations) == 1
 
 
 async def test_concurrent_additions_serialize_access_to_room():

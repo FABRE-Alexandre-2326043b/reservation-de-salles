@@ -1,6 +1,7 @@
 from reservation.application.ReservationRepository import ReservationRepository
 from reservation.domain.Reservation import Reservation
 from reservation.application.ReservationNotFound import ReservationNotFound
+from reservation.application.ReservationAlreadyExists import ReservationAlreadyExists
 
 
 class MemoryAdapter(ReservationRepository):
@@ -8,6 +9,8 @@ class MemoryAdapter(ReservationRepository):
         self.reservations = {}
 
     async def save(self, reservation: Reservation):
+        if reservation.reservation_id in self.reservations:
+            raise ReservationAlreadyExists(reservation.reservation_id)
         self.reservations[reservation.reservation_id] = reservation
 
     async def remove_reservation(self, reservation: Reservation):

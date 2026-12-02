@@ -1,4 +1,3 @@
-from .RequeteInvalide import RequeteInvalide
 from .CreneauIndisponible import CreneauIndisponible
 from .Reservation import Reservation
 
@@ -28,8 +27,8 @@ class Salle:
         self.reservations.append(reservation)
         return reservation
 
-    def remove_reservation(self, reservation: 'Reservation'):
+    def remove_reservation(self, reservation: 'Reservation') -> bool:
         if reservation in self.reservations:
             self.reservations.remove(reservation)
-        else:
-            raise RequeteInvalide("Reservation not found in the planning")
+            return True
+        return False

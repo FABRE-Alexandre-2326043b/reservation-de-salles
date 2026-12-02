@@ -8,6 +8,9 @@ import yaml
 from fastapi import FastAPI
 
 from reservation.infrastructure.http.HTTPAdapter import CasUsageHttp, ajouter_routes
+from reservation.infrastructure.http.gestion_erreurs import (
+    enregistrer_gestionnaire_erreurs,
+)
 
 CONTRAT = Path(__file__).parents[4] / "openapi.yaml"
 
@@ -18,6 +21,7 @@ def construire_app(
     cas_usage_factory: Callable[[object], CasUsageHttp] | None = None,
 ) -> FastAPI:
     app = FastAPI(lifespan=cycle_de_vie)
+    enregistrer_gestionnaire_erreurs(app)
     # Design-first : on sert le contrat écrit à la main, pas celui que FastAPI génère.
     contrat = yaml.safe_load(CONTRAT.read_text(encoding="utf-8"))
     app.openapi = lambda: contrat  # type: ignore[method-assign]

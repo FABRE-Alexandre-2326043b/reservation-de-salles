@@ -29,7 +29,8 @@ class RemoveReservation:
             if not reservation_to_remove:
                 raise ReservationNotFound(reservation_id)
 
-            room.remove_reservation(reservation_to_remove)
+            if not room.remove_reservation(reservation_to_remove):
+                raise ReservationNotFound(reservation_id)
             await self.reservation_repository.remove_reservation(
                 reservation_to_remove
             )
