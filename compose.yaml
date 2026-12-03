@@ -41,6 +41,9 @@ services:
     build: ./reservation-service
     environment:
       DATABASE_URL: postgres://app:app@postgres:5432/reservation
+      AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+      AUTH_ISSUER: http://localhost:3001
+      AUTH_AUDIENCE: reservation-service
       AMQP_URL: amqp://guest:guest@rabbitmq:5672/
       REDIS_URL: redis://redis:6379
     ports: ["3000:3000"]

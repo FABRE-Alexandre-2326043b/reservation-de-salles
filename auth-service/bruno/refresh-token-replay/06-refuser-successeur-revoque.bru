@@ -1,0 +1,25 @@
+meta {
+  name: Refuser le successeur de la famille révoquée
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{authBaseUrl}}/auth/rafraichir
+  body: json
+}
+
+body:json {
+  {
+    "refreshToken": "{{refreshTokenSuivant}}"
+  }
+}
+
+tests {
+  test("refuse le refresh token légitime après révocation de sa famille", function() {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.body.type).to.equal(
+      "https://exemple.fr/problemes/refresh-token-invalide"
+    );
+  });
+}

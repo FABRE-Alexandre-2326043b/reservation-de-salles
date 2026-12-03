@@ -1,0 +1,29 @@
+meta {
+  name: Créer un compte de scénario
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{authBaseUrl}}/auth/inscription
+  body: json
+}
+
+script:pre-request {
+  bru.setVar("scenarioEmail", `bruno-${Date.now()}@example.com`);
+}
+
+body:json {
+  {
+    "email": "{{scenarioEmail}}",
+    "motDePasse": "{{scenarioPassword}}"
+  }
+}
+
+tests {
+  test("crée un compte membre unique pour cette exécution", function() {
+    expect(res.getStatus()).to.equal(201);
+    expect(res.body.role).to.equal("membre");
+    expect(res.body.email).to.equal(bru.getVar("scenarioEmail"));
+  });
+}

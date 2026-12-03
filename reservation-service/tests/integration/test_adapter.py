@@ -8,10 +8,13 @@ import httpx
 import pytest
 
 from reservation.application.AddReservation import AddReservation
+from reservation.application.Demandeur import Demandeur
 from reservation.domain.CreneauIndisponible import CreneauIndisponible
 from reservation.infrastructure.PostgreAdapter import PostgreSQLAdapter
 from reservation.infrastructure.PostgreSalleAdapter import PostgreSalleAdapter
-from reservation.main import app
+from reservation.infrastructure.http.app import construire_app
+from reservation.main import creer_cas_usage, cycle_de_vie
+from tests.http.identite_test import creer_jeton_test, creer_verificateur_test
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://app:app@localhost:5432/reservation"
@@ -70,6 +73,7 @@ async def test_enregistre_et_relit_un_agregat(pool):
                 str(membre_id),
                 "2026-12-10T10:00:00+01:00",
                 "2026-12-10T11:00:00+01:00",
+                Demandeur(str(membre_id), "membre"),
             )
 
         async with pool.acquire() as connection:
@@ -99,11 +103,13 @@ async def test_ecritures_concurrentes_sur_la_meme_salle_sont_serialisees(pool):
 
     async def reserver(membre_id):
         async with pool.acquire() as connection:
+            membre_id = str(membre_id)
             return await cas_ajout(connection).execute(
                 str(salle_id),
-                str(membre_id),
+                membre_id,
                 "2026-12-10T10:00:00+01:00",
                 "2026-12-10T11:00:00+01:00",
+                Demandeur(membre_id, "membre"),
             )
 
     try:
@@ -131,10 +137,16 @@ async def test_composition_root_connecte_http_aux_adapters_postgres(pool):
     await creer_salle(pool, salle_id)
 
     try:
-        async with app.router.lifespan_context(app):
+        test_app = construire_app(
+            cycle_de_vie=cycle_de_vie,
+            cas_usage_factory=creer_cas_usage,
+            verificateur_jwt=creer_verificateur_test(),
+        )
+        async with test_app.router.lifespan_context(test_app):
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app),
+                transport=httpx.ASGITransport(app=test_app),
                 base_url="http://test",
+                headers={"Authorization": f"Bearer {creer_jeton_test()}"},
             ) as client:
                 response = await client.post(
                     "/reservations",

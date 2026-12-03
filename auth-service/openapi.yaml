@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Service d'authentification
   version: 0.1.0
-  description: Inscription. Connexion, jetons et refresh tokens à ajouter.
+  description: Inscription et émission de jetons d'accès RS256 avec refresh tokens opaques.
   license:
     name: MIT
     identifier: MIT
@@ -13,6 +13,23 @@ tags:
   - name: auth
     description: Comptes et sessions
 paths:
+  /.well-known/jwks.json:
+    get:
+      tags: [auth]
+      operationId: publierJwks
+      summary: Publier la clé publique de signature JWT
+      security: []
+      responses:
+        "200":
+          description: Clé publique RSA active; un nouveau kid apparaît après redémarrage
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-cache }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Jwks" }
+        "400": { $ref: "#/components/responses/Probleme" }
+        "500": { $ref: "#/components/responses/Probleme" }
   /auth/inscription:
     post:
       tags: [auth]
@@ -33,6 +50,66 @@ paths:
         "400": { $ref: "#/components/responses/Probleme" }
         "409": { $ref: "#/components/responses/Probleme" }
         "422": { $ref: "#/components/responses/Probleme" }
+  /auth/connexion:
+    post:
+      tags: [auth]
+      operationId: connecter
+      summary: Vérifier les identifiants et émettre les jetons
+      description: >
+        Le jeton d'accès est un JWT RS256 valable 15 minutes. Le refresh token est opaque;
+        seule son empreinte est persistée. E-mail inconnu et mot de passe erroné donnent
+        la même erreur.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Identifiants" }
+      responses:
+        "200":
+          description: Jeton d'accès et refresh token émis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Jetons" }
+        "400": { $ref: "#/components/responses/Probleme" }
+        "401": { $ref: "#/components/responses/Probleme" }
+  /auth/rafraichir:
+    post:
+      tags: [auth]
+      operationId: rafraichirJetons
+      summary: Faire tourner un refresh token
+      description: >
+        Le refresh token présenté ne peut être utilisé qu'une fois. Un jeton déjà utilisé
+        entraîne la révocation de toute sa famille. Les refresh tokens expirent après 30 jours.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshTokenRequete" }
+      responses:
+        "200":
+          description: Nouveaux jetons émis dans la famille existante
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Jetons" }
+        "400": { $ref: "#/components/responses/Probleme" }
+        "401": { $ref: "#/components/responses/Probleme" }
+  /auth/deconnexion:
+    post:
+      tags: [auth]
+      operationId: deconnecter
+      summary: Révoquer la famille du refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshTokenRequete" }
+      responses:
+        "204":
+          description: Famille révoquée ou token inconnu (déconnexion idempotente)
+        "400": { $ref: "#/components/responses/Probleme" }
 components:
   responses:
     Probleme:
@@ -41,6 +118,35 @@ components:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Probleme" }
   schemas:
+    Jwks:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [kty, use, alg, kid, n, e]
+            properties:
+              kty: { type: string, const: RSA }
+              use: { type: string, const: sig }
+              alg: { type: string, const: RS256 }
+              kid: { type: string }
+              n: { type: string, description: Modulus RSA encodé en base64url }
+              e: { type: string, description: Exposant RSA encodé en base64url }
+    Jetons:
+      type: object
+      required: [accessToken, refreshToken, tokenType, expiresIn]
+      properties:
+        accessToken: { type: string, description: JWT RS256 }
+        refreshToken: { type: string, description: Jeton opaque; non persisté en clair }
+        tokenType: { type: string, const: Bearer }
+        expiresIn: { type: integer, const: 900 }
+    RefreshTokenRequete:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string, minLength: 1, maxLength: 256 }
     Identifiants:
       type: object
       required: [email, motDePasse]

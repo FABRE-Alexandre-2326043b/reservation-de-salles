@@ -15,6 +15,11 @@ from reservation.domain.CreneauIndisponible import CreneauIndisponible
 from reservation.domain.CreneauInvalide import CreneauInvalide
 from reservation.domain.ErreurDomaine import ErreurDomaine
 from reservation.application.ErreurApplication import ErreurApplication
+from reservation.application.ErreursSecurite import (
+    AccesInterdit,
+    AuthentificationInvalide,
+)
+from reservation.infrastructure.security.VerificateurJwt import JwksIndisponible
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,13 @@ TABLE_ERREURS = {
         ReservationNotFound.code, "Réservation introuvable", 404
     ),
     SalleNotFound: DefinitionProbleme(SalleNotFound.code, "Salle introuvable", 404),
+    AuthentificationInvalide: DefinitionProbleme(
+        AuthentificationInvalide.code, "Authentification requise", 401
+    ),
+    AccesInterdit: DefinitionProbleme(AccesInterdit.code, "Accès interdit", 403),
+    JwksIndisponible: DefinitionProbleme(
+        JwksIndisponible.code, "Service d'identité indisponible", 503
+    ),
 }
 
 TABLE_ERREURS_HTTP = {
@@ -151,11 +163,17 @@ def enregistrer_gestionnaire_erreurs(app: FastAPI) -> None:
             )
 
         details = getattr(erreur, "details", None)
+        headers = (
+            {"WWW-Authenticate": "Bearer"}
+            if isinstance(erreur, AuthentificationInvalide)
+            else None
+        )
         return _reponse_probleme(
             request,
             definition,
             str(erreur),
             details=details,
+            headers=headers,
         )
 
     async def erreur_non_traitee(request: Request, erreur: Exception) -> JSONResponse:

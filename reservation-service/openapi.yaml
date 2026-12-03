@@ -90,6 +90,8 @@ paths:
                   $ref: "#/components/schemas/Salle"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
+        "503":
+          $ref: "#/components/responses/ServiceIdentiteIndisponible"
         "500":
           $ref: "#/components/responses/ErreurInterne"
 
@@ -146,6 +148,8 @@ paths:
           $ref: "#/components/responses/NonAuthentifie"
         "404":
           $ref: "#/components/responses/SalleNotFound"
+        "503":
+          $ref: "#/components/responses/ServiceIdentiteIndisponible"
 
   /reservations:
     post:
@@ -153,7 +157,8 @@ paths:
       operationId: creerReservation
       summary: Réserver une salle sur un créneau
       description: >
-        Crée une réservation pour le membre authentifié.
+        Crée une réservation pour le membre authentifié. Un administrateur peut réserver
+        pour un autre membre.
         **Invariant** : deux réservations confirmées d'une même salle ne se chevauchent jamais
         (protégé contre les requêtes simultanées).
         **Événement** : déclenche l'événement `ReservationConfirmee` (envoi d'un e-mail de
@@ -194,8 +199,12 @@ paths:
           $ref: "#/components/responses/CreneauInvalide"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
+        "403":
+          $ref: "#/components/responses/AccesInterdit"
         "404":
           $ref: "#/components/responses/SalleNotFound"
+        "503":
+          $ref: "#/components/responses/ServiceIdentiteIndisponible"
         "409":
           description: Conflit — la salle est déjà réservée sur tout ou partie de ce créneau
           content:
@@ -230,8 +239,12 @@ paths:
           $ref: "#/components/responses/RequeteInvalide"
         "401":
           $ref: "#/components/responses/NonAuthentifie"
+        "403":
+          $ref: "#/components/responses/AccesInterdit"
         "404":
           $ref: "#/components/responses/ReservationNotFound"
+        "503":
+          $ref: "#/components/responses/ServiceIdentiteIndisponible"
         "500":
           $ref: "#/components/responses/ErreurInterne"
 
@@ -240,7 +253,8 @@ paths:
       operationId: annulerReservation
       summary: Annuler une réservation
       description: >
-        Annule une réservation existante appartenant au membre authentifié.
+        Annule une réservation appartenant au membre authentifié ou, pour un administrateur,
+        à tout membre.
         **Événement** : déclenche l'événement `ReservationAnnulee` (envoi d'un e-mail
         d'annulation simulé dans les logs) et invalide le cache du planning journalier.
       parameters:
@@ -253,13 +267,15 @@ paths:
         "401":
           $ref: "#/components/responses/NonAuthentifie"
         "403":
-          description: Interdit — seul le membre ayant créé la réservation peut l'annuler
+          description: Interdit — seul le propriétaire ou un administrateur peut l'annuler
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Erreur"
         "404":
           $ref: "#/components/responses/ReservationNotFound"
+        "503":
+          $ref: "#/components/responses/ServiceIdentiteIndisponible"
         "409":
           description: Conflit — la réservation est déjà annulée ou passée
           content:
@@ -412,6 +428,24 @@ components:
             $ref: "#/components/schemas/Erreur"
     NonAuthentifie:
       description: Authentification requise ou jeton invalide
+      headers:
+        WWW-Authenticate:
+          description: Schéma d'authentification attendu
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    AccesInterdit:
+      description: Demandeur authentifié mais non autorisé
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Erreur"
+    ServiceIdentiteIndisponible:
+      description: Service JWKS indisponible temporairement
       content:
         application/problem+json:
           schema:

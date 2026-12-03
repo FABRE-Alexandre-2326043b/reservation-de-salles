@@ -1,0 +1,28 @@
+meta {
+  name: Rafraîchir le refresh token initial
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{authBaseUrl}}/auth/rafraichir
+  body: json
+}
+
+body:json {
+  {
+    "refreshToken": "{{refreshTokenInitial}}"
+  }
+}
+
+script:post-response {
+  bru.setVar("refreshTokenSuivant", res.body.refreshToken);
+}
+
+tests {
+  test("fait tourner le token et délivre un successeur distinct", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.body.refreshToken).to.be.a("string").and.not.empty;
+    expect(res.body.refreshToken).not.to.equal(bru.getVar("refreshTokenInitial"));
+  });
+}

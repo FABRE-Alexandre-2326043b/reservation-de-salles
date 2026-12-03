@@ -1,0 +1,25 @@
+meta {
+  name: Refuser la réutilisation de l'ancien refresh token
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{authBaseUrl}}/auth/rafraichir
+  body: json
+}
+
+body:json {
+  {
+    "refreshToken": "{{refreshTokenInitial}}"
+  }
+}
+
+tests {
+  test("refuse le rejeu et révoque la famille", function() {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.body.type).to.equal(
+      "https://exemple.fr/problemes/refresh-token-invalide"
+    );
+  });
+}

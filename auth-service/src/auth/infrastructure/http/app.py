@@ -3,21 +3,34 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Callable
 from typing import Annotated
 
 import yaml
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ...application.connexion import Connexion
 from ...application.cas_usage import Inscrire
+from ...application.erreurs import (
+    IdentifiantsInvalides,
+    JetonRafraichissementInvalide,
+)
+from ...application.rafraichissement import Deconnecter, RafraichirJetons
 from ...domain.modele import EmailDejaUtilise, EmailInvalide, ErreurAuth
+from ..crypto.jetons import EmetteurJetonAccesRS256
 
 CONTRAT = Path(__file__).parents[4] / "openapi.yaml"
 TYPE_BASE = "https://exemple.fr/problemes/"
-STATUTS: dict[type, int] = {EmailInvalide: 422, EmailDejaUtilise: 409}
+STATUTS: dict[type, int] = {
+    EmailInvalide: 422,
+    EmailDejaUtilise: 409,
+    IdentifiantsInvalides: 401,
+    JetonRafraichissementInvalide: 401,
+}
 journal = logging.getLogger("auth")
 
 
@@ -26,9 +39,17 @@ class Identifiants(BaseModel):
     motDePasse: Annotated[str, StringConstraints(min_length=12, max_length=128)]
 
 
+class RefreshTokenRequete(BaseModel):
+    refreshToken: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
 @dataclass
 class CasUsageAuth:
     inscrire: Inscrire
+    connexion: Connexion | None = None
+    rafraichir: RafraichirJetons | None = None
+    deconnecter: Deconnecter | None = None
+    obtenir_jwks: Callable[[], dict[str, list[dict[str, str]]]] | None = None
 
 
 def probleme(req: Request, status: int, code: str, titre: str, **extra) -> JSONResponse:
@@ -38,6 +59,11 @@ def probleme(req: Request, status: int, code: str, titre: str, **extra) -> JSONR
 
 def construire_app(cas: CasUsageAuth, cycle_de_vie=None) -> FastAPI:
     app = FastAPI(lifespan=cycle_de_vie)
+    if cas.obtenir_jwks is None:
+        emetteur_jwks = EmetteurJetonAccesRS256()
+        obtenir_jwks = emetteur_jwks.jwks
+    else:
+        obtenir_jwks = cas.obtenir_jwks
     contrat = yaml.safe_load(CONTRAT.read_text(encoding="utf-8"))
     app.openapi = lambda: contrat  # type: ignore[method-assign]
 
@@ -49,6 +75,16 @@ def construire_app(cas: CasUsageAuth, cycle_de_vie=None) -> FastAPI:
     @app.exception_handler(ErreurAuth)
     async def erreur_auth(req: Request, e: ErreurAuth):
         return probleme(req, STATUTS.get(type(e), 400), e.code, str(e))
+
+    @app.exception_handler(IdentifiantsInvalides)
+    async def identifiants_invalides(req: Request, e: IdentifiantsInvalides):
+        return probleme(req, 401, e.code, str(e))
+
+    @app.exception_handler(JetonRafraichissementInvalide)
+    async def jeton_rafraichissement_invalide(
+        req: Request, e: JetonRafraichissementInvalide
+    ):
+        return probleme(req, 401, e.code, str(e))
 
     @app.exception_handler(StarletteHTTPException)
     async def http(req: Request, e: StarletteHTTPException):
@@ -63,9 +99,47 @@ def construire_app(cas: CasUsageAuth, cycle_de_vie=None) -> FastAPI:
     async def sante():
         return {"statut": "ok"}
 
+    @app.get("/.well-known/jwks.json", include_in_schema=True)
+    async def publier_jwks(response: Response):
+        response.headers["Cache-Control"] = "no-cache"
+        return obtenir_jwks()
+
     @app.post("/auth/inscription", status_code=201)
     async def inscription(corps: Identifiants):
         u = await cas.inscrire.executer(corps.email, corps.motDePasse)
         return {"id": u.id, "email": u.email.valeur, "role": u.role}
+
+    if cas.connexion is not None:
+
+        @app.post("/auth/connexion")
+        async def connexion(corps: Identifiants):
+            jetons = await cas.connexion.executer(corps.email, corps.motDePasse)
+            return {
+                "accessToken": jetons.jeton_acces,
+                "refreshToken": jetons.jeton_rafraichissement,
+                "tokenType": "Bearer",
+                "expiresIn": jetons.expire_dans,
+            }
+
+    if cas.rafraichir is not None:
+
+        @app.post("/auth/rafraichir")
+        async def rafraichir(corps: RefreshTokenRequete):
+            jetons = await cas.rafraichir.executer(corps.refreshToken)
+            return {
+                "accessToken": jetons.jeton_acces,
+                "refreshToken": jetons.jeton_rafraichissement,
+                "tokenType": "Bearer",
+                "expiresIn": jetons.expire_dans,
+            }
+
+    if cas.deconnecter is not None:
+
+        @app.post("/auth/deconnexion", status_code=204)
+        async def deconnecter(
+            corps: RefreshTokenRequete,
+        ) -> Response:
+            await cas.deconnecter.executer(corps.refreshToken)
+            return Response(status_code=204)
 
     return app

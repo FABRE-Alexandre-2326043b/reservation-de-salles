@@ -17,11 +17,17 @@ from reservation.domain.Salle import Salle
 from reservation.infrastructure.PostgreAdapter import PostgreSQLAdapter
 from reservation.infrastructure.PostgreSalleAdapter import PostgreSalleAdapter
 from reservation.infrastructure.http.HTTPAdapter import CasUsageHttp
+from reservation.infrastructure.security.VerificateurJwt import VerificateurJwt
 from .infrastructure.http.app import construire_app
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://app:app@localhost:5432/reservation"
 )
+AUTH_JWKS_URL = os.getenv(
+    "AUTH_JWKS_URL", "http://localhost:3001/.well-known/jwks.json"
+)
+AUTH_ISSUER = os.getenv("AUTH_ISSUER", "http://localhost:3001")
+AUTH_AUDIENCE = os.getenv("AUTH_AUDIENCE", "reservation-service")
 
 
 class GenerateurUUID:
@@ -73,4 +79,7 @@ async def cycle_de_vie(app: FastAPI) -> AsyncGenerator[None, None]:
 app = construire_app(
     cycle_de_vie=cycle_de_vie,
     cas_usage_factory=creer_cas_usage,
+    verificateur_jwt=VerificateurJwt(
+        AUTH_JWKS_URL, AUTH_ISSUER, AUTH_AUDIENCE
+    ),
 )

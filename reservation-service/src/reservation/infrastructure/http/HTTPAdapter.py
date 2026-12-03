@@ -5,15 +5,19 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from reservation.application.AddReservation import AddReservation
 from reservation.application.ConsulterPlanningSalle import ConsulterPlanningSalle
 from reservation.application.ConsulterReservation import ConsulterReservation
+from reservation.application.Demandeur import Demandeur
+from reservation.application.ErreursSecurite import AuthentificationInvalide
 from reservation.application.ListerSalles import ListerSalles
 from reservation.application.RemoveReservation import RemoveReservation
 from reservation.domain.Reservation import Reservation
 from reservation.domain.Salle import Salle
+from reservation.infrastructure.security.VerificateurJwt import VerificateurJwt
 
 
 @dataclass(frozen=True)
@@ -78,7 +82,22 @@ def ajouter_routes(
     app: FastAPI,
     cas_usage: CasUsageHttp | None = None,
     cas_usage_factory: Callable[[object], CasUsageHttp] | None = None,
+    verificateur_jwt: VerificateurJwt | None = None,
 ) -> None:
+    if verificateur_jwt is None:
+        raise RuntimeError("Aucun vérificateur de jeton n'est configuré.")
+
+    bearer = HTTPBearer(auto_error=False)
+
+    async def obtenir_demandeur(
+        identifiants: Annotated[
+            HTTPAuthorizationCredentials | None, Depends(bearer)
+        ],
+    ) -> Demandeur:
+        if identifiants is None or identifiants.scheme.lower() != "bearer":
+            raise AuthentificationInvalide()
+        return await verificateur_jwt.verifier(identifiants.credentials)
+
     async def obtenir_cas_usage(
         request: Request,
     ) -> AsyncGenerator[CasUsageHttp, None]:
@@ -91,14 +110,17 @@ def ajouter_routes(
         async with request.app.state.database_pool.acquire() as connection:
             yield cas_usage_factory(connection)
 
-    @app.get("/salles")
+    @app.get("/salles", dependencies=[Depends(obtenir_demandeur)])
     async def lister_salles(
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> list[dict[str, object]]:
         salles = await cas.lister_salles.execute()
         return [representer_salle(salle) for salle in salles]
 
-    @app.get("/salles/{salle_id}/planning")
+    @app.get(
+        "/salles/{salle_id}/planning",
+        dependencies=[Depends(obtenir_demandeur)],
+    )
     async def consulter_planning(
         chemin: Annotated[PlanningPath, Depends()],
         query: Annotated[PlanningQuery, Query()],
@@ -113,6 +135,7 @@ def ajouter_routes(
     async def creer_reservation(
         requete: ReservationRequete,
         response: Response,
+        demandeur: Demandeur = Depends(obtenir_demandeur),
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> dict[str, object]:
         reservation = await cas.add_reservation.execute(
@@ -120,6 +143,7 @@ def ajouter_routes(
             str(requete.membreId),
             requete.creneau.debut.isoformat(),
             requete.creneau.fin.isoformat(),
+            demandeur,
         )
         response.headers["Location"] = f"/reservations/{reservation.reservation_id}"
         return representer_reservation(reservation)
@@ -127,17 +151,19 @@ def ajouter_routes(
     @app.get("/reservations/{reservation_id}")
     async def consulter_reservation(
         chemin: Annotated[ReservationPath, Depends()],
+        demandeur: Demandeur = Depends(obtenir_demandeur),
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> dict[str, object]:
         reservation = await cas.consulter_reservation.execute(
-            str(chemin.reservation_id)
+            str(chemin.reservation_id), demandeur
         )
         return representer_reservation(reservation)
 
     @app.delete("/reservations/{reservation_id}", status_code=204)
     async def annuler_reservation(
         chemin: Annotated[ReservationPath, Depends()],
+        demandeur: Demandeur = Depends(obtenir_demandeur),
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> Response:
-        await cas.remove_reservation.execute(str(chemin.reservation_id))
+        await cas.remove_reservation.execute(str(chemin.reservation_id), demandeur)
         return Response(status_code=204)

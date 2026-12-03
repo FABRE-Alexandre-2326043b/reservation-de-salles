@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -7,17 +8,21 @@ from reservation.application.RequeteInvalide import RequeteInvalide
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.http.app import construire_app
 from reservation.main import creer_cas_usage_memoire
+from tests.http.identite_test import creer_jeton_test, creer_verificateur_test
 
 SALLE_ID = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
 MEMBRE_ID = "5fc15d25-90b2-447b-86a0-70cb4793f999"
+JETON_ADMIN = creer_jeton_test()
 
 
-def client() -> httpx.AsyncClient:
+def client(token: str | None = JETON_ADMIN) -> httpx.AsyncClient:
     app = construire_app(
-        cas_usage=creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
+        cas_usage=creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)]),
+        verificateur_jwt=creer_verificateur_test(),
     )
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
     )
 
 
@@ -193,10 +198,12 @@ async def test_identifiants_et_date_du_planning_mal_formes_sont_400():
 async def test_schema_refuse_champs_invalides_et_detaille_les_erreurs_sans_cas_usage():
     cas = creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
     cas.add_reservation.execute = AsyncMock()
-    app = construire_app(cas_usage=cas)
+    app = construire_app(cas_usage=cas, verificateur_jwt=creer_verificateur_test())
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {JETON_ADMIN}"},
     ) as c:
         response = await c.post(
             "/reservations",
@@ -246,10 +253,12 @@ async def test_erreur_application_est_traduite_par_le_gestionnaire_central():
             [{"champ": "creneau.debut", "message": "Date ou heure invalide."}],
         )
     )
-    app = construire_app(cas_usage=cas)
+    app = construire_app(cas_usage=cas, verificateur_jwt=creer_verificateur_test())
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {JETON_ADMIN}"},
     ) as c:
         response = await c.post(
             "/reservations",
@@ -277,7 +286,7 @@ async def test_doublon_est_un_conflit_application():
 
     cas = creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)])
     cas.add_reservation.ids = IdFixe()
-    app = construire_app(cas_usage=cas)
+    app = construire_app(cas_usage=cas, verificateur_jwt=creer_verificateur_test())
     body = {
         "salleId": SALLE_ID,
         "membreId": MEMBRE_ID,
@@ -288,7 +297,9 @@ async def test_doublon_est_un_conflit_application():
     }
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {JETON_ADMIN}"},
     ) as c:
         assert (await c.post("/reservations", json=body)).status_code == 201
         response = await c.post("/reservations", json=body)
@@ -319,12 +330,14 @@ async def test_erreur_inattendue_est_journalisee_et_masquee(caplog):
     cas.lister_salles.execute = AsyncMock(
         side_effect=RuntimeError("secret interne")
     )
-    app = construire_app(cas_usage=cas)
+    app = construire_app(cas_usage=cas, verificateur_jwt=creer_verificateur_test())
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
 
     with caplog.at_level(logging.ERROR):
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {JETON_ADMIN}"},
         ) as c:
             response = await c.get("/salles")
 
@@ -335,3 +348,83 @@ async def test_erreur_inattendue_est_journalisee_et_masquee(caplog):
     assert response.json()["instance"] == "/salles"
     assert "secret interne" not in response.text
     assert "secret interne" in caplog.text
+
+
+async def test_authentification_absente_expiree_ou_mauvaise_audience_est_401():
+    expiration = creer_jeton_test(
+        expiration=datetime.now(UTC) - timedelta(minutes=1)
+    )
+    mauvaise_audience = creer_jeton_test(audience="autre-service")
+
+    async with client(None) as c:
+        absent = await c.get("/salles")
+    async with client(expiration) as c:
+        expire = await c.get("/salles")
+    async with client(mauvaise_audience) as c:
+        audience = await c.get("/salles")
+
+    for response in (absent, expire, audience):
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert response.headers["content-type"].startswith(
+            "application/problem+json"
+        )
+        assert response.json()["status"] == 401
+
+
+async def test_membre_ne_peut_pas_reserver_au_nom_d_un_autre_ni_acceder_a_sa_reservation():
+    jeton_membre = creer_jeton_test(sujet=MEMBRE_ID, role="membre")
+    autre_membre_id = "6fc15d25-90b2-447b-86a0-70cb4793f999"
+    app = construire_app(
+        cas_usage=creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)]),
+        verificateur_jwt=creer_verificateur_test(),
+    )
+    headers_membre = {"Authorization": f"Bearer {jeton_membre}"}
+    body = {
+        "salleId": SALLE_ID,
+        "membreId": MEMBRE_ID,
+        "creneau": {
+            "debut": "2026-11-26T10:00:00+01:00",
+            "fin": "2026-11-26T11:00:00+01:00",
+        },
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {JETON_ADMIN}"},
+    ) as c:
+        usurpation = await c.post(
+            "/reservations",
+            json={**body, "membreId": autre_membre_id},
+            headers=headers_membre,
+        )
+        creee = await c.post("/reservations", json=body, headers=headers_membre)
+        reservation_id = creee.json()["id"]
+        acces_interdit = await c.get(
+            f"/reservations/{reservation_id}",
+            headers={
+                "Authorization": f"Bearer {creer_jeton_test(sujet=autre_membre_id, role='membre')}"
+            },
+        )
+        suppression_interdite = await c.delete(
+            f"/reservations/{reservation_id}",
+            headers={
+                "Authorization": f"Bearer {creer_jeton_test(sujet=autre_membre_id, role='membre')}"
+            },
+        )
+        acces_proprietaire = await c.get(
+            f"/reservations/{reservation_id}", headers=headers_membre
+        )
+        suppression_proprietaire = await c.delete(
+            f"/reservations/{reservation_id}", headers=headers_membre
+        )
+
+    assert usurpation.status_code == 403
+    assert usurpation.headers["content-type"].startswith("application/problem+json")
+    assert creee.status_code == 201
+    assert acces_interdit.status_code == 403
+    assert acces_interdit.json()["status"] == 403
+    assert suppression_interdite.status_code == 403
+    assert acces_proprietaire.status_code == 200
+    assert suppression_proprietaire.status_code == 204

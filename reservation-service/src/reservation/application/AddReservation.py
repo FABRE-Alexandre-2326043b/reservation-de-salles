@@ -1,6 +1,8 @@
 from datetime import datetime
 
 from reservation.domain.Creneau import Creneau
+from .Demandeur import Demandeur
+from .ErreursSecurite import AccesInterdit
 from .RequeteInvalide import RequeteInvalide
 from .ReservationAlreadyExists import ReservationAlreadyExists
 
@@ -21,8 +23,16 @@ class AddReservation:
         self.ids = ids
 
     async def execute(
-        self, salle_id: str, user_id: str, start_date: str, end_date: str
+        self,
+        salle_id: str,
+        user_id: str,
+        start_date: str,
+        end_date: str,
+        demandeur: Demandeur,
     ):
+        if demandeur.role != "admin" and user_id != demandeur.identifiant:
+            raise AccesInterdit()
+
         valeurs = []
         for champ, valeur in (
             ("creneau.debut", start_date),

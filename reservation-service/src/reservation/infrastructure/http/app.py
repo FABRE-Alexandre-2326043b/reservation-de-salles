@@ -11,6 +11,7 @@ from reservation.infrastructure.http.HTTPAdapter import CasUsageHttp, ajouter_ro
 from reservation.infrastructure.http.gestion_erreurs import (
     enregistrer_gestionnaire_erreurs,
 )
+from reservation.infrastructure.security.VerificateurJwt import VerificateurJwt
 
 CONTRAT = Path(__file__).parents[4] / "openapi.yaml"
 
@@ -19,6 +20,7 @@ def construire_app(
     cycle_de_vie=None,
     cas_usage: CasUsageHttp | None = None,
     cas_usage_factory: Callable[[object], CasUsageHttp] | None = None,
+    verificateur_jwt: VerificateurJwt | None = None,
 ) -> FastAPI:
     app = FastAPI(lifespan=cycle_de_vie)
     enregistrer_gestionnaire_erreurs(app)
@@ -27,7 +29,7 @@ def construire_app(
     app.openapi = lambda: contrat  # type: ignore[method-assign]
 
     if cas_usage is not None or cas_usage_factory is not None:
-        ajouter_routes(app, cas_usage, cas_usage_factory)
+        ajouter_routes(app, cas_usage, cas_usage_factory, verificateur_jwt)
 
     @app.get("/sante")
     async def sante():
