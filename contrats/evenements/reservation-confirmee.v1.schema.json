@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://localhost:3000/contrats/evenements/reservation-confirmee.v1.schema.json",
+  "title": "ReservationConfirmee v1",
+  "description": "Corps de l'événement publié après confirmation et enregistrement d'une réservation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id_evenement",
+    "date_evenement",
+    "id_reservation",
+    "id_utilisateur",
+    "id_salle",
+    "nom_salle",
+    "date_debut",
+    "date_fin"
+  ],
+  "properties": {
+    "id_evenement": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Identifiant unique de cette occurrence d'événement."
+    },
+    "date_evenement": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Instant de publication, au format ISO 8601 avec fuseau horaire."
+    },
+    "id_reservation": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "id_utilisateur": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "id_salle": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "nom_salle": {
+      "type": "string",
+      "minLength": 1
+    },
+    "date_debut": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Début du créneau, au format ISO 8601 avec fuseau horaire."
+    },
+    "date_fin": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Fin du créneau, au format ISO 8601 avec fuseau horaire."
+    }
+  }
+}

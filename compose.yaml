@@ -38,7 +38,9 @@ services:
   # Service de réservation : en Python, construit par son Dockerfile (voir README,
   # « Contrat d'intégration »).
   reservation-service:
-    build: ./reservation-service
+    build:
+      context: .
+      dockerfile: reservation-service/Dockerfile
     environment:
       DATABASE_URL: postgres://app:app@postgres:5432/reservation
       AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
@@ -51,3 +53,17 @@ services:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
       redis: { condition: service_started }
+
+  worker:
+    build:
+      context: .
+      dockerfile: reservation-service/Dockerfile
+    command: ["python", "-m", "reservation.worker"]
+    environment:
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672/
+      DATABASE_URL: postgres://app:app@postgres:5432/reservation
+      NOTIFICATION_FAILURE_RATE: "0.3"
+      LOG_LEVEL: INFO
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      postgres: { condition: service_healthy }

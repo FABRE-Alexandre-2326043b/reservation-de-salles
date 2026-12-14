@@ -15,6 +15,10 @@ from reservation.application.Demandeur import Demandeur
 from reservation.application.ErreursSecurite import AuthentificationInvalide
 from reservation.application.ListerSalles import ListerSalles
 from reservation.application.RemoveReservation import RemoveReservation
+from reservation.application.ports import Horloge
+from reservation.application.ReservationConfirmee import (
+    PublicateurEvenementsReservations,
+)
 from reservation.domain.Reservation import Reservation
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.security.VerificateurJwt import VerificateurJwt
@@ -27,6 +31,7 @@ class CasUsageHttp:
     add_reservation: AddReservation
     consulter_reservation: ConsulterReservation
     remove_reservation: RemoveReservation
+    horloge: Horloge
 
 
 class SchemaRequete(BaseModel):
@@ -81,7 +86,9 @@ def representer_reservation(reservation: Reservation) -> dict[str, object]:
 def ajouter_routes(
     app: FastAPI,
     cas_usage: CasUsageHttp | None = None,
-    cas_usage_factory: Callable[[object], CasUsageHttp] | None = None,
+    cas_usage_factory: (
+        Callable[[object, PublicateurEvenementsReservations], CasUsageHttp] | None
+    ) = None,
     verificateur_jwt: VerificateurJwt | None = None,
 ) -> None:
     if verificateur_jwt is None:
@@ -108,7 +115,9 @@ def ajouter_routes(
             raise RuntimeError("Aucun cas d'usage HTTP n'est configuré.")
 
         async with request.app.state.database_pool.acquire() as connection:
-            yield cas_usage_factory(connection)
+            yield cas_usage_factory(
+                connection, request.app.state.event_publisher
+            )
 
     @app.get("/salles", dependencies=[Depends(obtenir_demandeur)])
     async def lister_salles(
@@ -144,6 +153,7 @@ def ajouter_routes(
             requete.creneau.debut.isoformat(),
             requete.creneau.fin.isoformat(),
             demandeur,
+            cas.horloge.maintenant(),
         )
         response.headers["Location"] = f"/reservations/{reservation.reservation_id}"
         return representer_reservation(reservation)
@@ -165,5 +175,9 @@ def ajouter_routes(
         demandeur: Demandeur = Depends(obtenir_demandeur),
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
     ) -> Response:
-        await cas.remove_reservation.execute(str(chemin.reservation_id), demandeur)
+        await cas.remove_reservation.execute(
+            str(chemin.reservation_id),
+            demandeur,
+            cas.horloge.maintenant(),
+        )
         return Response(status_code=204)

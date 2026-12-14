@@ -1,0 +1,95 @@
+event:
+  name: ReservationConfirmee
+  version: 1
+  content_type: application/json
+  schema: ./reservation-confirmee.v1.schema.json
+
+publish:
+  exchange:
+    name: reservation.events
+    type: topic
+    durable: true
+  routing_key: reservation.confirmee.v1
+
+consumer:
+  name: notification-service
+  queue:
+    name: notification-service.reservation-confirmee.v1
+    durable: true
+    binding:
+      exchange: reservation.events
+      routing_key: reservation.confirmee.v1
+    dead_letter:
+      exchange: reservation.events.rejected
+      routing_key: notification-service.reservation-confirmee.v1
+
+retry:
+  exchange:
+    name: reservation.events.retry
+    type: direct
+    durable: true
+  retry_count_header: x-retry-count
+  queues:
+    - name: notification-service.reservation-confirmee.retry.1
+      routing_key: notification-service.reservation-confirmee.retry.1
+      message_ttl_ms: 1000
+      dead_letter:
+        exchange: reservation.events
+        routing_key: reservation.confirmee.v1
+    - name: notification-service.reservation-confirmee.retry.2
+      routing_key: notification-service.reservation-confirmee.retry.2
+      message_ttl_ms: 2000
+      dead_letter:
+        exchange: reservation.events
+        routing_key: reservation.confirmee.v1
+    - name: notification-service.reservation-confirmee.retry.3
+      routing_key: notification-service.reservation-confirmee.retry.3
+      message_ttl_ms: 4000
+      dead_letter:
+        exchange: reservation.events
+        routing_key: reservation.confirmee.v1
+    - name: notification-service.reservation-confirmee.retry.4
+      routing_key: notification-service.reservation-confirmee.retry.4
+      message_ttl_ms: 8000
+      dead_letter:
+        exchange: reservation.events
+        routing_key: reservation.confirmee.v1
+  policy:
+    description: >
+      Le premier essai utilise x-retry-count=0. Après les échecs des essais 1 à 4,
+      incrémenter l'en-tête et republier vers les files à TTL exponentiel (1, 2, 4,
+      puis 8 secondes). Après l'échec du 5e essai, rejeter sans requeue vers la file
+      de rejet.
+    retry_exchange: reservation.events.retry
+    max_attempts: 5
+    max_retries: 4
+
+rejection:
+  exchange:
+    name: reservation.events.rejected
+    type: direct
+    durable: true
+  queue:
+    name: notification-service.reservation-confirmee.dlq
+    durable: true
+    binding:
+      exchange: reservation.events.rejected
+      routing_key: notification-service.reservation-confirmee.v1
+
+message_properties:
+  message_id: id_evenement
+  type: ReservationConfirmee
+  timestamp: date_evenement
+  content_type: application/json
+  delivery_mode: 2
+
+headers:
+  required:
+    x-schema-version: 1
+  on_retry:
+    x-retry-count: >
+      Nombre entier de retries déjà effectués; initialisé à 0 à la publication.
+      Les valeurs 1 à 4 représentent les messages en attente dans chaque file
+      TTL exponentielle.
+  broker_managed:
+    - x-death

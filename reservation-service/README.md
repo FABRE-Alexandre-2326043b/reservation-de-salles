@@ -18,3 +18,31 @@ Un membre ne peut créer une réservation qu'en son propre nom, ni consulter ou 
 réservation dont il n'est pas propriétaire. Un administrateur (`role=admin`) peut effectuer
 ces opérations pour tout membre. Une identité absente ou invalide renvoie `401` avec
 `WWW-Authenticate: Bearer`; un demandeur authentifié sans droit renvoie `403`.
+
+## Publication des événements
+
+Après l'enregistrement réussi d'une réservation, le service publie `ReservationConfirmee` sur
+l'exchange RabbitMQ durable `reservation.events`. Le message JSON est persistant et reprend
+l'identifiant de l'événement dans `message_id`; le service attend la confirmation du broker
+avant de terminer la requête. La topologie et le schéma versionné sont décrits dans
+[`../contrats/evenements/`](../contrats/evenements/). Le publieur se connecte au démarrage via
+`AMQP_URL` et ferme sa connexion à l'arrêt.
+
+Le consommateur tourne comme service Compose séparé : `docker compose logs -f worker` affiche
+les événements traités, les échecs simulés et les retries. Il valide chaque corps avec le schéma
+JSON avant le cas d'usage de notification; un corps invalide part directement en DLQ. Les
+échecs de notification ont au plus cinq essais, avec des files TTL de 1, 2, 4 et 8 secondes.
+Le taux d'échec simulé se règle via `NOTIFICATION_FAILURE_RATE` (0 à 1, valeur Compose `0.3`).
+Le worker consulte `evenements_traites` avant l'effet et inscrit l'identifiant seulement après
+son succès; un message rejoué après succès n'émet donc pas une seconde notification. Si l'effet
+échoue, l'identifiant reste absent et le retry peut le rejouer.
+
+La publication actuelle n'est pas atomique avec l'enregistrement PostgreSQL de la réservation :
+si RabbitMQ est indisponible après le commit de la réservation et avant l'acceptation du message,
+la réservation existe mais son événement peut manquer. Une outbox corrigerait ce cas en insérant
+l'événement dans une table PostgreSQL dans la même transaction que la réservation; un publieur
+séparé transmettrait ensuite les lignes en attente à RabbitMQ et les marquerait publiées après
+confirmation. Le registre traite les redélivraisons séquentielles, mais l'effet externe et son
+marquage PostgreSQL ne forment pas une transaction commune : un arrêt juste après la notification
+et avant le marquage peut encore provoquer un doublon. Une notification réellement idempotente
+doit donc également utiliser `id_evenement` comme clé de déduplication chez son destinataire.

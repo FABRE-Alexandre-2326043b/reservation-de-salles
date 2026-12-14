@@ -7,6 +7,10 @@ from .RequeteInvalide import RequeteInvalide
 from .ReservationAlreadyExists import ReservationAlreadyExists
 
 from .ReservationRepository import ReservationRepository
+from .ReservationConfirmee import (
+    PublicateurEvenementsReservations,
+    ReservationConfirmee,
+)
 from .SalleRepository import SalleRepository
 from .ports import GenerateurId
 
@@ -17,10 +21,12 @@ class AddReservation:
         reservation_repository: ReservationRepository,
         salle_repository: SalleRepository,
         ids: GenerateurId,
+        publicateur: PublicateurEvenementsReservations,
     ):
         self.reservation_repository = reservation_repository
         self.salle_repository = salle_repository
         self.ids = ids
+        self.publicateur = publicateur
 
     async def execute(
         self,
@@ -29,6 +35,7 @@ class AddReservation:
         start_date: str,
         end_date: str,
         demandeur: Demandeur,
+        instant: datetime,
     ):
         if demandeur.role != "admin" and user_id != demandeur.identifiant:
             raise AccesInterdit()
@@ -68,4 +75,15 @@ class AddReservation:
             if reservation is None:
                 raise ReservationAlreadyExists(reservation_id)
             await self.reservation_repository.save(reservation)
-            return reservation
+
+        evenement = ReservationConfirmee.creer(
+            instant=instant,
+            id_reservation=reservation.reservation_id,
+            id_utilisateur=reservation.user_id,
+            id_salle=reservation.room.salle_id,
+            nom_salle=reservation.room.nom,
+            date_debut=debut.isoformat(),
+            date_fin=fin.isoformat(),
+        )
+        await self.publicateur.publier(evenement)
+        return reservation

@@ -15,7 +15,13 @@ from reservation.application.ListerSalles import ListerSalles
 from reservation.application.RemoveReservation import RemoveReservation
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.PostgreAdapter import PostgreSQLAdapter
+from reservation.infrastructure.MemoryPublisher import MemoryPublisher
 from reservation.infrastructure.PostgreSalleAdapter import PostgreSalleAdapter
+from reservation.infrastructure.HorlogeSysteme import HorlogeSysteme
+from reservation.infrastructure.RabbitMQPublisher import RabbitMQPublisher
+from reservation.application.ReservationConfirmee import (
+    PublicateurEvenementsReservations,
+)
 from reservation.infrastructure.http.HTTPAdapter import CasUsageHttp
 from reservation.infrastructure.security.VerificateurJwt import VerificateurJwt
 from .infrastructure.http.app import construire_app
@@ -28,6 +34,8 @@ AUTH_JWKS_URL = os.getenv(
 )
 AUTH_ISSUER = os.getenv("AUTH_ISSUER", "http://localhost:3001")
 AUTH_AUDIENCE = os.getenv("AUTH_AUDIENCE", "reservation-service")
+AMQP_URL = os.getenv("AMQP_URL", "amqp://guest:guest@localhost:5672/")
+HORLOGE = HorlogeSysteme()
 
 
 class GenerateurUUID:
@@ -35,18 +43,22 @@ class GenerateurUUID:
         return str(uuid4())
 
 
-def creer_cas_usage(connection: asyncpg.Connection) -> CasUsageHttp:
+def creer_cas_usage(
+    connection: asyncpg.Connection,
+    publicateur: PublicateurEvenementsReservations,
+) -> CasUsageHttp:
     reservations = PostgreSQLAdapter(connection)
     depot_salles = PostgreSalleAdapter(connection)
     ids = GenerateurUUID()
-    ajout = AddReservation(reservations, depot_salles, ids)
-    retrait = RemoveReservation(reservations, depot_salles)
+    ajout = AddReservation(reservations, depot_salles, ids, publicateur)
+    retrait = RemoveReservation(reservations, depot_salles, publicateur)
     return CasUsageHttp(
         lister_salles=ListerSalles(depot_salles),
         consulter_planning=ConsulterPlanningSalle(depot_salles),
         add_reservation=ajout,
         consulter_reservation=ConsulterReservation(reservations),
         remove_reservation=retrait,
+        horloge=HORLOGE,
     )
 
 
@@ -57,12 +69,18 @@ def creer_cas_usage_memoire(salles: list[Salle] | None = None) -> CasUsageHttp:
     reservations = MemoryAdapter()
     depot_salles = MemorySalleAdapter(salles)
     ids = GenerateurUUID()
+    publicateur = MemoryPublisher()
     return CasUsageHttp(
         lister_salles=ListerSalles(depot_salles),
         consulter_planning=ConsulterPlanningSalle(depot_salles),
-        add_reservation=AddReservation(reservations, depot_salles, ids),
+        add_reservation=AddReservation(
+            reservations, depot_salles, ids, publicateur
+        ),
         consulter_reservation=ConsulterReservation(reservations),
-        remove_reservation=RemoveReservation(reservations, depot_salles),
+        remove_reservation=RemoveReservation(
+            reservations, depot_salles, publicateur
+        ),
+        horloge=HORLOGE,
     )
 
 
@@ -71,9 +89,19 @@ async def cycle_de_vie(app: FastAPI) -> AsyncGenerator[None, None]:
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10)
     app.state.database_pool = pool
     try:
+        publicateur = await RabbitMQPublisher.connecter(AMQP_URL)
+    except Exception:
+        await pool.close()
+        raise
+
+    app.state.event_publisher = publicateur
+    try:
         yield
     finally:
-        await pool.close()
+        try:
+            await publicateur.fermer()
+        finally:
+            await pool.close()
 
 
 app = construire_app(

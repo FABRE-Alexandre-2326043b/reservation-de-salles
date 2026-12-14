@@ -31,3 +31,8 @@ CREATE TABLE IF NOT EXISTS reservations (
     )
     WHERE (statut = 'CONFIRMEE')
 );
+
+CREATE TABLE IF NOT EXISTS evenements_traites (
+  id_evenement UUID PRIMARY KEY,
+  traite_le    TIMESTAMPTZ NOT NULL
+);

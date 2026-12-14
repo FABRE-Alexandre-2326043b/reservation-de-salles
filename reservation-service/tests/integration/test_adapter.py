@@ -1,6 +1,7 @@
 import asyncio
 import os
-from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import asyncpg
@@ -11,14 +12,20 @@ from reservation.application.AddReservation import AddReservation
 from reservation.application.Demandeur import Demandeur
 from reservation.domain.CreneauIndisponible import CreneauIndisponible
 from reservation.infrastructure.PostgreAdapter import PostgreSQLAdapter
+from reservation.infrastructure.MemoryPublisher import MemoryPublisher
+from reservation.infrastructure.PostgreEvenementTraiteAdapter import (
+    PostgreEvenementTraiteAdapter,
+)
 from reservation.infrastructure.PostgreSalleAdapter import PostgreSalleAdapter
 from reservation.infrastructure.http.app import construire_app
-from reservation.main import creer_cas_usage, cycle_de_vie
+from reservation.main import creer_cas_usage
 from tests.http.identite_test import creer_jeton_test, creer_verificateur_test
+from tests.unit.doublures import HorlogeFixe
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://app:app@localhost:5432/reservation"
 )
+HORLOGE_FIXE = HorlogeFixe(datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc))
 
 
 class GenerateurUUID:
@@ -58,6 +65,7 @@ def cas_ajout(connection):
         PostgreSQLAdapter(connection),
         PostgreSalleAdapter(connection),
         GenerateurUUID(),
+        MemoryPublisher(),
     )
 
 
@@ -74,6 +82,7 @@ async def test_enregistre_et_relit_un_agregat(pool):
                 "2026-12-10T10:00:00+01:00",
                 "2026-12-10T11:00:00+01:00",
                 Demandeur(str(membre_id), "membre"),
+                HORLOGE_FIXE.maintenant(),
             )
 
         async with pool.acquire() as connection:
@@ -110,6 +119,7 @@ async def test_ecritures_concurrentes_sur_la_meme_salle_sont_serialisees(pool):
                 "2026-12-10T10:00:00+01:00",
                 "2026-12-10T11:00:00+01:00",
                 Demandeur(membre_id, "membre"),
+                HORLOGE_FIXE.maintenant(),
             )
 
     try:
@@ -131,14 +141,58 @@ async def test_ecritures_concurrentes_sur_la_meme_salle_sont_serialisees(pool):
         await nettoyer_salle(pool, salle_id)
 
 
+async def test_registre_postgres_retourne_les_evenements_deja_traites(pool):
+    async with pool.acquire() as connection:
+        await connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS evenements_traites (
+                id_evenement UUID PRIMARY KEY,
+                traite_le TIMESTAMPTZ NOT NULL
+            )
+            """
+        )
+
+    registre = PostgreEvenementTraiteAdapter(pool)
+    event_id = uuid4()
+    instant = HORLOGE_FIXE.maintenant()
+    try:
+        assert not await registre.est_traite(str(event_id))
+        await registre.marquer_traite(str(event_id), instant)
+        assert await registre.est_traite(str(event_id))
+
+        await registre.marquer_traite(str(event_id), instant)
+        assert await registre.est_traite(str(event_id))
+        async with pool.acquire() as connection:
+            ligne = await connection.fetchrow(
+                "SELECT count(*) AS nombre, traite_le "
+                "FROM evenements_traites WHERE id_evenement = $1 "
+                "GROUP BY traite_le",
+                event_id,
+            )
+        assert ligne["nombre"] == 1
+        assert ligne["traite_le"] == instant
+    finally:
+        async with pool.acquire() as connection:
+            await connection.execute(
+                "DELETE FROM evenements_traites WHERE id_evenement = $1",
+                event_id,
+            )
+
+
 async def test_composition_root_connecte_http_aux_adapters_postgres(pool):
     salle_id = uuid4()
     membre_id = uuid4()
     await creer_salle(pool, salle_id)
 
     try:
+        @asynccontextmanager
+        async def cycle_de_vie_test(app):
+            app.state.database_pool = pool
+            app.state.event_publisher = MemoryPublisher()
+            yield
+
         test_app = construire_app(
-            cycle_de_vie=cycle_de_vie,
+            cycle_de_vie=cycle_de_vie_test,
             cas_usage_factory=creer_cas_usage,
             verificateur_jwt=creer_verificateur_test(),
         )
