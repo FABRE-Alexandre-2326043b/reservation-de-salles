@@ -7,6 +7,7 @@ import httpx
 from reservation.application.RequeteInvalide import RequeteInvalide
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.http.app import construire_app
+from reservation.infrastructure.http.limiteur_memoire import LimiteurMemoire
 from reservation.main import creer_cas_usage_memoire
 from tests.http.identite_test import creer_jeton_test, creer_verificateur_test
 
@@ -15,15 +16,57 @@ MEMBRE_ID = "5fc15d25-90b2-447b-86a0-70cb4793f999"
 JETON_ADMIN = creer_jeton_test()
 
 
-def client(token: str | None = JETON_ADMIN) -> httpx.AsyncClient:
+def client(
+    token: str | None = JETON_ADMIN,
+    limiteur: LimiteurMemoire | None = None,
+) -> httpx.AsyncClient:
     app = construire_app(
         cas_usage=creer_cas_usage_memoire([Salle(SALLE_ID, "Salle Turing", 8)]),
         verificateur_jwt=creer_verificateur_test(),
+        limiteur=limiteur,
     )
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
     )
+
+
+async def test_limiteur_api_renvoie_429_et_entetes_sur_la_requete_suivante():
+    async with client(limiteur=LimiteurMemoire()) as c:
+        reponses = [await c.get("/salles") for _ in range(101)]
+
+    assert all(reponse.status_code == 200 for reponse in reponses[:100])
+    assert reponses[-1].status_code == 429
+    assert reponses[0].headers["ratelimit-limit"] == "100"
+    assert reponses[0].headers["ratelimit-remaining"] == "99"
+    assert reponses[99].headers["ratelimit-remaining"] == "0"
+    assert reponses[-1].headers["ratelimit-limit"] == "100"
+    assert reponses[-1].headers["ratelimit-remaining"] == "0"
+    assert int(reponses[-1].headers["retry-after"]) > 0
+    assert reponses[-1].headers["content-type"].startswith(
+        "application/problem+json"
+    )
+    assert reponses[-1].json()["status"] == 429
+    assert reponses[-1].json()["type"] == (
+        "urn:reservation:problem:limite-requetes"
+    )
+
+
+async def test_sante_et_documentation_ne_sont_pas_limitees():
+    async with client(limiteur=LimiteurMemoire()) as c:
+        for _ in range(101):
+            sante = await c.get("/sante")
+            documentation = await c.get("/openapi.json")
+            assert sante.status_code == 200
+            assert documentation.status_code == 200
+            assert "ratelimit-limit" not in sante.headers
+            assert "ratelimit-limit" not in documentation.headers
+
+        salles = await c.get("/salles")
+
+    assert salles.status_code == 200
+    assert salles.headers["ratelimit-limit"] == "100"
+    assert salles.headers["ratelimit-remaining"] == "99"
 
 
 async def test_routes_reservation_et_serialisation_json():
@@ -76,6 +119,41 @@ async def test_routes_reservation_et_serialisation_json():
             "application/problem+json"
         )
         assert absente.json()["code"] == "reservation-introuvable"
+
+
+async def test_etag_courant_renvoie_304_et_etag_ancien_renvoie_200():
+    async with client() as c:
+        creee = await c.post(
+            "/reservations",
+            json={
+                "salleId": SALLE_ID,
+                "membreId": MEMBRE_ID,
+                "creneau": {
+                    "debut": "2026-11-26T10:00:00+01:00",
+                    "fin": "2026-11-26T11:00:00+01:00",
+                },
+            },
+        )
+        reservation_url = f"/reservations/{creee.json()['id']}"
+        premiere_lecture = await c.get(reservation_url)
+        etag = premiere_lecture.headers["etag"]
+
+        identique = await c.get(
+            reservation_url, headers={"If-None-Match": etag}
+        )
+        ancienne = await c.get(
+            reservation_url, headers={"If-None-Match": '"ancienne-representation"'}
+        )
+
+    assert premiere_lecture.status_code == 200
+    assert premiere_lecture.headers["cache-control"] == "no-cache"
+    assert etag.startswith('"') and etag.endswith('"')
+    assert identique.status_code == 304
+    assert identique.content == b""
+    assert identique.headers["etag"] == etag
+    assert identique.headers["cache-control"] == "no-cache"
+    assert ancienne.status_code == 200
+    assert ancienne.json() == creee.json()
 
 
 async def test_creation_refuse_creneau_invalide_ou_deja_reserve():

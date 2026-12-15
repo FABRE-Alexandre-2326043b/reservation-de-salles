@@ -19,6 +19,23 @@ réservation dont il n'est pas propriétaire. Un administrateur (`role=admin`) p
 ces opérations pour tout membre. Une identité absente ou invalide renvoie `401` avec
 `WWW-Authenticate: Bearer`; un demandeur authentifié sans droit renvoie `403`.
 
+## Limitation de débit
+
+Les routes métier sont limitées à 100 requêtes par minute et par adresse IP par une fenêtre fixe
+atomique dans Redis (`REDIS_URL`). Les réponses de ces routes incluent `RateLimit-Limit` et
+`RateLimit-Remaining`; au-delà du seuil, l'API renvoie un Problem Details `429` et `Retry-After`.
+`/sante` et les routes de documentation ne sont pas limitées. Si Redis est indisponible, l'API
+renvoie `503` plutôt que de désactiver silencieusement le contrôle.
+La limite peut être surchargée temporairement par `RESERVATION_API_RATE_LIMIT` (défaut : `100`).
+
+## Cache du détail des réservations
+
+`GET /reservations/{reservationId}` utilise un cache-aside Redis de 30 secondes. Les écritures
+et suppressions d'une réservation invalident son entrée. Le cache est activé par défaut et peut
+être désactivé pour une mesure comparative avec `RESERVATION_CACHE_ENABLED=false`.
+La réponse porte un ETag calculé sur son JSON et `Cache-Control: no-cache` : un
+`If-None-Match` correspondant reçoit `304` sans corps.
+
 ## Publication des événements
 
 Après l'enregistrement réussi d'une réservation, le service publie `ReservationConfirmee` sur

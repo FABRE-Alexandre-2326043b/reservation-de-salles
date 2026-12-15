@@ -29,6 +29,79 @@ open http://localhost:3000/docs           # Swagger UI du contrat openapi.yaml
 | `npx @redocly/cli lint --config ../redocly.yaml openapi.yaml` | vérifie le contrat OpenAPI |
 | `uv run uvicorn <paquet>.main:app --reload` | lance le service en local |
 
+## Mesure de charge initiale
+
+Mesure du `GET /reservations/{reservationId}` authentifié, sur la stack Docker Compose locale.
+Un compte de test et trois réservations ont été créés. Charge générée avec Autocannon v9.0.0
+(Node.js v24.7.0), 20 connexions, 10 secondes, pipelining 1, plafond offert de 500 requêtes/s
+et échantillonnage des latences toutes les 100 ms.
+
+| Date | Lecture mesurée | Débit moyen | Latence p50 | Latence p99 | Codes HTTP |
+|---|---|---:|---:|---:|---|
+| 2026-12-15 | `GET /reservations/{reservationId}` | 349,5 req/s (3 509 / 10,04 s) | 29 ms | 107 ms | 200 : 3 509 (100 %) |
+
+Conditions du poste : Windows 11 Professionnel N (10.0.26300), Intel Core i5-1135G7
+(4 cœurs, 8 processeurs logiques), 15,7 Gio de RAM. Requête HTTP en boucle locale,
+avec JWT Bearer; aucun code autre que 200 n'a été observé. Ce résultat décrit cette
+configuration de développement et le plafond de charge choisi, pas une capacité de production.
+
+## Mesures comparatives du cache et de la limitation
+
+Mesures du `GET /reservations/{reservationId}` authentifié sur Docker Compose local, le
+15 décembre 2026. Pour les trois scénarios de lecture, la limite API a été relevée à
+1 000 000 requêtes/minute/IP afin de ne pas fausser les résultats. Le scénario cache-aside
+a été préchauffé avant le chronométrage ; pour la revalidation, chaque requête portait
+l'ETag courant. La dernière ligne remet la limite à 100 requêtes/minute/IP.
+
+| Scénario | Débit moyen | p50 | p99 | Réponses |
+|---|---:|---:|---:|---|
+| Cache désactivé | 64,0 req/s (648 / 10,12 s) | 155 ms | 1 518 ms | 200 : 648 (100 %) |
+| Cache-aside Redis (TTL 30 s) | 72,5 req/s (742 / 10,24 s) | 135 ms | 563 ms | 200 : 742 (100 %) |
+| Revalidation `If-None-Match` | 81,8 req/s (829 / 10,13 s) | 121 ms | 469 ms | 304 : 829 (100 %) |
+| Limitation à 100/minute/IP, charge offerte 500 req/s | 220,0 req/s (2 231 / 10,14 s) | 958 ms | 3 494 ms | 200 : 100 (4,5 %), 429 : 2 131 (95,5 %) |
+
+Conditions : Windows 11 Professionnel N (10.0.26300), Intel Core i5-1135G7 (4 cœurs,
+8 processeurs logiques), 15,7 Gio de RAM ; Node.js 24.7.0, Autocannon 9.0.0 via son API Node.js,
+20 connexions, pipelining 1, 10 s, charge offerte 500 requêtes/s et échantillonnage
+des latences toutes les 100 ms. Débit calculé sur le nombre total de réponses et la durée
+réelle de chaque essai. Les commandes ci-dessous rejouent les mêmes options par la CLI
+Autocannon ; les valeurs du JWT et de l'identifiant restent à fournir localement.
+
+```powershell
+$env:BENCHMARK_URL = 'http://127.0.0.1:3000/reservations/<reservationId>'
+$env:BENCHMARK_TOKEN = '<JWT valide>'
+
+# Sans cache, puis avec cache-aside (préchauffer la ressource avant le second essai).
+$env:RESERVATION_CACHE_ENABLED = 'false'
+$env:RESERVATION_API_RATE_LIMIT = '1000000'
+docker compose up -d --force-recreate reservation-service
+& 'C:\Program Files\nodejs\npx.cmd' autocannon -c 20 -d 10 -p 1 -R 500 -L 100 --json `
+  -H "Authorization=Bearer $env:BENCHMARK_TOKEN" $env:BENCHMARK_URL
+
+$env:RESERVATION_CACHE_ENABLED = 'true'
+docker compose up -d --force-recreate reservation-service
+curl.exe -sS -H "Authorization: Bearer $env:BENCHMARK_TOKEN" -o NUL $env:BENCHMARK_URL
+& 'C:\Program Files\nodejs\npx.cmd' autocannon -c 20 -d 10 -p 1 -R 500 -L 100 --json `
+  -H "Authorization=Bearer $env:BENCHMARK_TOKEN" $env:BENCHMARK_URL
+
+# Réutiliser l'ETag reçu par la requête de préchauffage pour obtenir des 304.
+$env:BENCHMARK_ETAG = '"<ETag courant>"'
+& 'C:\Program Files\nodejs\npx.cmd' autocannon -c 20 -d 10 -p 1 -R 500 -L 100 --json `
+  -H "Authorization=Bearer $env:BENCHMARK_TOKEN" `
+  -H "If-None-Match=$env:BENCHMARK_ETAG" $env:BENCHMARK_URL
+
+# Limitation : remettre la limite à 100 et vider uniquement le compteur de l'IP de test.
+$env:RESERVATION_API_RATE_LIMIT = '100'
+docker compose up -d --force-recreate reservation-service
+docker exec python-redis-1 redis-cli DEL 'reservation:api:172.19.0.1'
+& 'C:\Program Files\nodejs\npx.cmd' autocannon -c 20 -d 10 -p 1 -R 500 -L 100 --json `
+  -H "Authorization=Bearer $env:BENCHMARK_TOKEN" $env:BENCHMARK_URL
+```
+
+Le débit et les latences sont propres à ce poste et à ces essais locaux. La part élevée de
+429 est attendue : l'essai offre volontairement bien plus que les 100 requêtes/minute autorisées.
+L'analyse et la décision sont consignées dans [ADR 0003](docs/adr/0003-strategie-cache-reservation.md).
+
 ## Organisation du code
 
 ```

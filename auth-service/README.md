@@ -25,8 +25,15 @@ Les claims sont `sub`, `iss`, `aud`, `iat`, `exp` et `role`. L'émetteur et l'au
 avec `JWT_ISSUER` et `JWT_AUDIENCE` (par défaut `http://localhost:3001` et
 `reservation-service`).
 
-Si la base PostgreSQL existait déjà avant l'ajout de ces champs, réexécuter `db/schema.sql`
-sur la base `auth` pour appliquer sa migration additive. Le test d'intégration PostgreSQL peut
+## Limitation de débit
+
+`POST /auth/connexion` est limité à 5 requêtes par minute et par adresse IP, avec une fenêtre
+fixe atomique dans Redis. Chaque réponse de cette route inclut `RateLimit-Limit` et
+`RateLimit-Remaining`; après la limite, le service renvoie un Problem Details `429` et
+`Retry-After`. Redis est configuré par `REDIS_URL`; `/sante`, la documentation et le JWKS ne sont
+pas limités. Si Redis devient indisponible, la route échoue explicitement avec `503`.
+
+ Le test d'intégration PostgreSQL peut
 être lancé avec `AUTH_TEST_DATABASE_URL=postgresql://.../auth`.
 
 Le scénario Bruno qui couvre connexion, appel protégé, rotation et détection du rejeu est décrit

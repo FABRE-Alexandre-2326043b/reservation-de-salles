@@ -14,6 +14,7 @@ from auth.infrastructure.crypto.jetons import (
 from auth.infrastructure.http.app import CasUsageAuth, construire_app
 from auth.infrastructure.memoire.refresh_tokens import RefreshTokenRepositoryMemoire
 from auth.infrastructure.memoire.repositories_memoire import UtilisateurRepositoryMemoire
+from auth.infrastructure.http.limiteur_memoire import LimiteurMemoire
 from auth.infrastructure.systeme.systeme import (
     GenerateurUuid,
     HorlogeSysteme,
@@ -34,7 +35,7 @@ class HacheurFactice:
         return empreinte == f"hash:{mot_de_passe}"
 
 
-def construire_client():
+def construire_client(limiteur=None):
     utilisateurs = UtilisateurRepositoryMemoire()
     utilisateur = Utilisateur(
         "5fc15d25-90b2-447b-86a0-70cb4793f999",
@@ -80,12 +81,48 @@ def construire_client():
         ),
         obtenir_jwks=emetteur.jwks,
     )
-    app = construire_app(cas)
+    app = construire_app(cas, limiteur=limiteur)
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
     )
     return client, emetteur, refresh_tokens
+
+
+async def test_sixieme_tentative_de_connexion_est_limitee_avec_problem_details():
+    client, _, _ = construire_client(LimiteurMemoire())
+    async with client as c:
+        reponses = [
+            await c.post(
+                "/auth/connexion",
+                json={
+                    "email": "inconnu@example.com",
+                    "motDePasse": "wrong password long",
+                },
+            )
+            for _ in range(6)
+        ]
+
+    assert [reponse.status_code for reponse in reponses] == [
+        401,
+        401,
+        401,
+        401,
+        401,
+        429,
+    ]
+    for index, reponse in enumerate(reponses):
+        assert reponse.headers["ratelimit-limit"] == "5"
+        assert reponse.headers["ratelimit-remaining"] == str(max(4 - index, 0))
+
+    limitee = reponses[-1]
+    assert limitee.headers["content-type"].startswith("application/problem+json")
+    assert limitee.headers["retry-after"].isdigit()
+    assert int(limitee.headers["retry-after"]) > 0
+    assert limitee.json()["status"] == 429
+    assert limitee.json()["type"] == (
+        "https://exemple.fr/problemes/limite-requetes"
+    )
 
 
 async def test_connexion_emet_jwt_rs256_et_jwks_du_meme_kid():

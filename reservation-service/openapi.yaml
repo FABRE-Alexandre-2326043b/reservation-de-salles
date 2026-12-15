@@ -79,6 +79,9 @@ paths:
       tags: [salles]
       operationId: listerSalles
       summary: Lister les salles de réunion du campus
+      description: >
+        Limité à 100 requêtes par minute et par adresse IP. Toutes les réponses incluent
+        `RateLimit-Limit` et `RateLimit-Remaining`.
       responses:
         "200":
           description: Liste des salles disponibles à la réservation
@@ -92,6 +95,8 @@ paths:
           $ref: "#/components/responses/NonAuthentifie"
         "503":
           $ref: "#/components/responses/ServiceIdentiteIndisponible"
+        "429":
+          $ref: "#/components/responses/TropDeRequetes"
         "500":
           $ref: "#/components/responses/ErreurInterne"
 
@@ -103,7 +108,8 @@ paths:
       description: >
         Retourne les réservations confirmées d'une salle.
         Cette route est servie depuis le cache (invalidé à chaque création ou annulation
-        sur la salle concernée).
+        sur la salle concernée). Toutes ses réponses incluent `RateLimit-Limit` et
+        `RateLimit-Remaining`; la limite est de 100 requêtes par minute et par adresse IP.
       parameters:
         - name: salleId
           in: path
@@ -150,6 +156,8 @@ paths:
           $ref: "#/components/responses/SalleNotFound"
         "503":
           $ref: "#/components/responses/ServiceIdentiteIndisponible"
+        "429":
+          $ref: "#/components/responses/TropDeRequetes"
 
   /reservations:
     post:
@@ -163,7 +171,8 @@ paths:
         (protégé contre les requêtes simultanées).
         **Événement** : déclenche l'événement `ReservationConfirmee` (envoi d'un e-mail de
         confirmation simulé dans les logs) et invalide le cache du planning journalier.
-        **Point sensible au débit** : soumis à une limitation de débit (rate limiting).
+        **Point sensible au débit** : limité à 100 requêtes par minute et par adresse IP.
+        Toutes les réponses incluent `RateLimit-Limit` et `RateLimit-Remaining`.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -226,15 +235,41 @@ paths:
       tags: [reservations]
       operationId: consulterReservation
       summary: Consulter le détail d'une réservation
+      description: >
+        Limité à 100 requêtes par minute et par adresse IP. Toutes les réponses incluent
+        `RateLimit-Limit` et `RateLimit-Remaining`.
       parameters:
         - $ref: "#/components/parameters/ReservationId"
       responses:
         "200":
           description: Détail de la réservation
+          headers:
+            ETag:
+              description: Empreinte de la représentation JSON de la réservation
+              schema:
+                type: string
+                example: '"a1b2c3"'
+            Cache-Control:
+              description: La réponse peut être stockée mais doit être revalidée
+              schema:
+                type: string
+                const: no-cache
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Reservation"
+        "304":
+          description: La représentation correspond à l'ETag fourni et n'a pas changé
+          headers:
+            ETag:
+              description: Empreinte actuelle de la représentation JSON
+              schema:
+                type: string
+            Cache-Control:
+              description: Politique de revalidation
+              schema:
+                type: string
+                const: no-cache
         "400":
           $ref: "#/components/responses/RequeteInvalide"
         "401":
@@ -247,6 +282,8 @@ paths:
           $ref: "#/components/responses/ServiceIdentiteIndisponible"
         "500":
           $ref: "#/components/responses/ErreurInterne"
+        "429":
+          $ref: "#/components/responses/TropDeRequetes"
 
     delete:
       tags: [reservations]
@@ -257,6 +294,8 @@ paths:
         à tout membre.
         **Événement** : déclenche l'événement `ReservationAnnulee` (envoi d'un e-mail
         d'annulation simulé dans les logs) et invalide le cache du planning journalier.
+        Limité à 100 requêtes par minute et par adresse IP. Toutes les réponses incluent
+        `RateLimit-Limit` et `RateLimit-Remaining`.
       parameters:
         - $ref: "#/components/parameters/ReservationId"
       responses:
@@ -284,6 +323,8 @@ paths:
                 $ref: "#/components/schemas/Erreur"
         "500":
           $ref: "#/components/responses/ErreurInterne"
+        "429":
+          $ref: "#/components/responses/TropDeRequetes"
 
 components:
   securitySchemes:
@@ -469,8 +510,18 @@ components:
           schema:
             $ref: "#/components/schemas/Erreur"
     TropDeRequetes:
-      description: Limite de débit dépassée sur la création de réservations
+      description: Limite de débit dépassée
       headers:
+        RateLimit-Limit:
+          description: Nombre maximal de requêtes dans la fenêtre courante
+          schema:
+            type: integer
+            example: 100
+        RateLimit-Remaining:
+          description: Nombre de requêtes restantes dans la fenêtre courante
+          schema:
+            type: integer
+            example: 0
         Retry-After:
           description: Délai en secondes avant de pouvoir réessayer
           schema:

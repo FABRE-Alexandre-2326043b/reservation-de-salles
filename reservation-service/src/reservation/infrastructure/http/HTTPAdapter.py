@@ -1,10 +1,13 @@
 from dataclasses import dataclass
 from datetime import date
 from collections.abc import AsyncGenerator, Callable
+from hashlib import sha256
+import re
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
@@ -19,6 +22,7 @@ from reservation.application.ports import Horloge
 from reservation.application.ReservationConfirmee import (
     PublicateurEvenementsReservations,
 )
+from reservation.infrastructure.CachedReservationRepository import CacheReservations
 from reservation.domain.Reservation import Reservation
 from reservation.domain.Salle import Salle
 from reservation.infrastructure.security.VerificateurJwt import VerificateurJwt
@@ -83,11 +87,24 @@ def representer_reservation(reservation: Reservation) -> dict[str, object]:
     }
 
 
+def if_none_match_correspond(valeur: str | None, etag: str) -> bool:
+    if valeur is None:
+        return False
+    candidats = re.findall(r'(?:W/)?"[^"]*"|\*', valeur)
+    return "*" in candidats or any(
+        candidat.removeprefix("W/") == etag for candidat in candidats
+    )
+
+
 def ajouter_routes(
     app: FastAPI,
     cas_usage: CasUsageHttp | None = None,
     cas_usage_factory: (
-        Callable[[object, PublicateurEvenementsReservations], CasUsageHttp] | None
+        Callable[
+            [object, PublicateurEvenementsReservations, CacheReservations | None],
+            CasUsageHttp,
+        ]
+        | None
     ) = None,
     verificateur_jwt: VerificateurJwt | None = None,
 ) -> None:
@@ -116,7 +133,9 @@ def ajouter_routes(
 
         async with request.app.state.database_pool.acquire() as connection:
             yield cas_usage_factory(
-                connection, request.app.state.event_publisher
+                connection,
+                request.app.state.event_publisher,
+                getattr(request.app.state, "cache_reservations", None),
             )
 
     @app.get("/salles", dependencies=[Depends(obtenir_demandeur)])
@@ -161,13 +180,27 @@ def ajouter_routes(
     @app.get("/reservations/{reservation_id}")
     async def consulter_reservation(
         chemin: Annotated[ReservationPath, Depends()],
+        request: Request,
         demandeur: Demandeur = Depends(obtenir_demandeur),
         cas: CasUsageHttp = Depends(obtenir_cas_usage),
-    ) -> dict[str, object]:
+    ) -> Response:
         reservation = await cas.consulter_reservation.execute(
             str(chemin.reservation_id), demandeur
         )
-        return representer_reservation(reservation)
+        representation = JSONResponse(
+            content=representer_reservation(reservation)
+        )
+        etag = f'"{sha256(representation.body).hexdigest()}"'
+        entetes = {
+            "ETag": etag,
+            "Cache-Control": "no-cache",
+        }
+        if if_none_match_correspond(
+            request.headers.get("if-none-match"), etag
+        ):
+            return Response(status_code=304, headers=entetes)
+        representation.headers.update(entetes)
+        return representation
 
     @app.delete("/reservations/{reservation_id}", status_code=204)
     async def annuler_reservation(

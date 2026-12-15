@@ -25,15 +25,21 @@ services:
   redis:
     image: redis:7.4
     ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 20
 
   auth-service:
     build: ./auth-service
     environment:
       DATABASE_URL: postgres://app:app@postgres:5432/auth
+      REDIS_URL: redis://redis:6379/0
       ROLES_ADMIN: admin@exemple.fr
     ports: ["3001:3001"]
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   # Service de réservation : en Python, construit par son Dockerfile (voir README,
   # « Contrat d'intégration »).
@@ -47,12 +53,14 @@ services:
       AUTH_ISSUER: http://localhost:3001
       AUTH_AUDIENCE: reservation-service
       AMQP_URL: amqp://guest:guest@rabbitmq:5672/
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://redis:6379/0
+      RESERVATION_CACHE_ENABLED: ${RESERVATION_CACHE_ENABLED:-true}
+      RESERVATION_API_RATE_LIMIT: ${RESERVATION_API_RATE_LIMIT:-100}
     ports: ["3000:3000"]
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      redis: { condition: service_started }
+      redis: { condition: service_healthy }
 
   worker:
     build:

@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StringConstraints
+from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ...application.connexion import Connexion
@@ -22,9 +23,13 @@ from ...application.erreurs import (
 from ...application.rafraichissement import Deconnecter, RafraichirJetons
 from ...domain.modele import EmailDejaUtilise, EmailInvalide, ErreurAuth
 from ..crypto.jetons import EmetteurJetonAccesRS256
+from .limiteur import LimiteurHttp
+from .limiteur_memoire import LimiteurMemoire
 
 CONTRAT = Path(__file__).parents[4] / "openapi.yaml"
 TYPE_BASE = "https://exemple.fr/problemes/"
+LIMITE_CONNEXION = 5
+FENETRE_CONNEXION_SECONDES = 60
 STATUTS: dict[type, int] = {
     EmailInvalide: 422,
     EmailDejaUtilise: 409,
@@ -57,8 +62,51 @@ def probleme(req: Request, status: int, code: str, titre: str, **extra) -> JSONR
     return JSONResponse(corps, status_code=status, media_type="application/problem+json")
 
 
-def construire_app(cas: CasUsageAuth, cycle_de_vie=None) -> FastAPI:
+def construire_app(
+    cas: CasUsageAuth,
+    cycle_de_vie=None,
+    limiteur: LimiteurHttp | None = None,
+) -> FastAPI:
     app = FastAPI(lifespan=cycle_de_vie)
+    app.state.limiteur_http = limiteur or LimiteurMemoire()
+
+    @app.middleware("http")
+    async def limiter_connexions(request: Request, call_next):
+        if request.method != "POST" or request.url.path != "/auth/connexion":
+            return await call_next(request)
+
+        adresse = request.client.host if request.client else "inconnue"
+        try:
+            decision = await request.app.state.limiteur_http.verifier_et_consumer(
+                f"auth:connexion:{adresse}",
+                LIMITE_CONNEXION,
+                FENETRE_CONNEXION_SECONDES,
+            )
+        except RedisError as erreur:
+            journal.exception("limiteur Redis indisponible", exc_info=erreur)
+            return probleme(
+                request,
+                503,
+                "limiteur-indisponible",
+                "Service temporairement indisponible",
+            )
+
+        if decision.autorisee:
+            reponse = await call_next(request)
+        else:
+            reponse = probleme(
+                request,
+                429,
+                "limite-requetes",
+                "Trop de requêtes",
+                detail="La limite de tentatives de connexion est atteinte.",
+            )
+            reponse.headers["Retry-After"] = str(decision.delai_reessai)
+
+        reponse.headers["RateLimit-Limit"] = str(decision.limite)
+        reponse.headers["RateLimit-Remaining"] = str(decision.restantes)
+        return reponse
+
     if cas.obtenir_jwks is None:
         emetteur_jwks = EmetteurJetonAccesRS256()
         obtenir_jwks = emetteur_jwks.jwks
